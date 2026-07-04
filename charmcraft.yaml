@@ -34,9 +34,11 @@ links:
   issues:
     - https://github.com/tonymeyer/exim-operator/issues
 
-base: ubuntu@24.04
+# Multi-base: one .charm artefact is built per platform, on a matching
+# build base (the charm's venv must match the base's Python).
 platforms:
-  amd64:
+  ubuntu@24.04:amd64:
+  ubuntu@26.04:amd64:
 
 assumes:
   - juju >= 3.6

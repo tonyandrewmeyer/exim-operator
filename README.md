@@ -19,7 +19,7 @@ from source):
 
 ```shell
 charmcraft pack
-juju deploy ./exim_amd64.charm exim
+juju deploy ./exim_ubuntu@24.04-amd64.charm exim
 ```
 
 Give it a hostname and a domain to accept mail for:
@@ -38,6 +38,10 @@ juju status
 ```
 
 The unit goes to `active` once Exim is installed, configured, and running.
+
+**Supported platforms**: the charm is built for `ubuntu@24.04` (Exim 4.97)
+and `ubuntu@26.04` (Exim 4.99) on amd64, and requires Juju 3.6 or later —
+the integration suite runs against both bases on Juju 3.6 and 4.1.
 
 ## Usage recipes
 

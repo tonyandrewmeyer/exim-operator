@@ -46,22 +46,26 @@ tox run -e integration
 ```
 
 The integration suite does not pack the charm for you: it uses the
-`.charm` file in the project directory (or the one named in `CHARM_PATH`):
+`.charm` files in the project directory. `charmcraft pack` builds one
+artefact per base; pick which one to test with `CHARM_BASE` (default
+`ubuntu@24.04`), or name a file explicitly with `CHARM_PATH`:
 
 ```shell
 charmcraft pack
-CHARM_PATH=$(ls *.charm) tox run -e integration
+tox run -e integration                                          # ubuntu@24.04
+CHARM_BASE=ubuntu@26.04 tox run -e integration                  # ubuntu@26.04
+CHARM_PATH=./exim_ubuntu@24.04-amd64.charm tox run -e integration
 ```
 
 ## Packing and deploying locally
 
 ```shell
 charmcraft pack
-juju deploy ./exim_amd64.charm exim
+juju deploy ./exim_ubuntu@24.04-amd64.charm exim
 ```
 
 To iterate quickly on a deployed unit, `charmcraft pack` again and
-`juju refresh --path ./exim_amd64.charm exim`.
+`juju refresh --path ./exim_ubuntu@24.04-amd64.charm exim`.
 
 ## Pull request guidelines
 

@@ -9,7 +9,12 @@ on:
 jobs:
   integration:
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        juju-channel: ["3/stable", "4.1/beta"]
+        charm-base: ["ubuntu@24.04", "ubuntu@26.04"]
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -21,7 +26,7 @@ jobs:
         run: sudo snap install --classic concierge
 
       - name: Prepare Juju + LXD via concierge
-        run: sudo concierge prepare -p machine
+        run: sudo concierge prepare -p machine --juju-channel ${{ matrix.juju-channel }}
 
       - name: Install charmcraft
         run: sudo snap install charmcraft --classic
@@ -30,7 +35,6 @@ jobs:
         run: charmcraft pack -v
 
       - name: Run integration tests
-        run: |
-          CHARM_PATH=$(ls *.charm)
-          export CHARM_PATH
-          uvx --with tox-uv tox run -e integration
+        env:
+          CHARM_BASE: ${{ matrix.charm-base }}
+        run: uvx --with tox-uv tox run -e integration

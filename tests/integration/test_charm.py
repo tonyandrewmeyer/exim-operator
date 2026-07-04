@@ -87,15 +87,17 @@ def test_inbound_delivery_to_postmaster(juju: jubilant.Juju, unit_ip: str):
     )
     with smtplib.SMTP(unit_ip, 25, timeout=30) as smtp:
         smtp.sendmail(f"postmaster@{LOCAL_DOMAIN}", [f"postmaster@{LOCAL_DOMAIN}"], body)
-    # Delivery is asynchronous; poll the mailbox (postmaster -> root).
+    # Delivery is asynchronous; poll the mailbox (postmaster -> root ->
+    # mail4root router -> /var/mail/mail, the Debian convention).
+    # juju exec (rather than juju ssh) works without SSH keys on the
+    # model, which Juju 4 no longer sets up automatically.
     deadline = time.time() + 120
     while time.time() < deadline:
-        # postmaster -> root -> mail4root router -> /var/mail/mail (Debian convention).
-        out = juju.ssh(f"{APP}/0", "sudo grep -c 'integration test' /var/mail/mail || true")
-        if out.strip() and int(out.strip()) > 0:
+        task = juju.exec("grep -c 'integration test' /var/mail/mail || true", unit=f"{APP}/0")
+        if task.stdout.strip() and int(task.stdout.strip()) > 0:
             return
         time.sleep(5)
-    mainlog = juju.ssh(f"{APP}/0", "sudo tail -50 /var/log/exim4/mainlog")
+    mainlog = juju.exec("tail -50 /var/log/exim4/mainlog", unit=f"{APP}/0").stdout
     pytest.fail(f"message never delivered to /var/mail/mail; mainlog tail:\n{mainlog}")
 
 
@@ -135,9 +137,9 @@ def test_queue_lifecycle_actions(juju: jubilant.Juju):
     # Mail from the null sender to an unknown local user: the delivery
     # attempt fails and the bounce cannot go to <>, so Exim freezes the
     # message immediately. Deterministic, unlike a deferring remote.
-    juju.ssh(
-        f"{APP}/0",
-        "echo 'queue test' | sudo exim4 -f '' nosuchuser-integration-test@test.example || true",
+    juju.exec(
+        "echo 'queue test' | exim4 -f '' nosuchuser-integration-test@test.example || true",
+        unit=f"{APP}/0",
     )
 
     msgid = None
@@ -218,6 +220,7 @@ def test_submission_auth(juju: jubilant.Juju, unit_ip: str):
     context.check_hostname = False
     context.verify_mode = ssl.CERT_NONE
 
+    plain_auth = tls_auth = False
     deadline = time.time() + 60
     while time.time() < deadline:
         with smtplib.SMTP(unit_ip, 587, timeout=15) as smtp:

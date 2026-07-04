@@ -31,17 +31,30 @@ def juju(request: pytest.FixtureRequest):
 
 @pytest.fixture(scope="session")
 def charm():
-    """Return the path of the charm under test."""
+    """Return the path of the charm under test.
+
+    The charm is built for multiple bases; CHARM_BASE (default
+    ubuntu@24.04) picks which artefact to test. CHARM_PATH overrides
+    the selection entirely.
+    """
     if "CHARM_PATH" in os.environ:
         charm_path = pathlib.Path(os.environ["CHARM_PATH"])
         if not charm_path.exists():
             raise FileNotFoundError(f"Charm does not exist: {charm_path}")
         return charm_path
-    # Modify below if you're building for multiple bases or architectures.
     charm_paths = list(pathlib.Path(".").glob("*.charm"))
     if not charm_paths:
-        raise FileNotFoundError("No .charm file in current directory")
-    if len(charm_paths) > 1:
+        raise FileNotFoundError("No .charm file in current directory (run charmcraft pack)")
+    if len(charm_paths) == 1:
+        return charm_paths[0]
+    base = os.environ.get("CHARM_BASE", "ubuntu@24.04")
+    # charmcraft names artefacts after the platform, e.g.
+    # exim_ubuntu@24.04-amd64.charm (older versions used ubuntu-24.04).
+    tokens = (base, base.replace("@", "-"))
+    matches = [p for p in charm_paths if any(t in p.name for t in tokens)]
+    if len(matches) != 1:
         path_list = ", ".join(str(path) for path in charm_paths)
-        raise ValueError(f"More than one .charm file in current directory: {path_list}")
-    return charm_paths[0]
+        raise ValueError(
+            f"Cannot pick a charm for {base} from: {path_list}; set CHARM_PATH or CHARM_BASE"
+        )
+    return matches[0]
