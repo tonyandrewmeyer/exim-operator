@@ -1,35 +1,86 @@
 # Contributing
 
-To make contributions to this charm, you'll need a working
-[development setup](https://documentation.ubuntu.com/juju/3.6/howto/manage-your-deployment/#set-up-your-deployment-local-testing-and-development).
+Thanks for considering a contribution to the Exim charm.
 
-You can create an environment for development with `tox`:
+## Development setup
+
+You will need:
+
+- [Juju](https://juju.is/) 3.6+
+- [LXD](https://canonical.com/lxd), initialised (`lxd init --auto`) and, for
+  integration tests, bootstrapped as a Juju controller
+  (`juju bootstrap localhost lxd`)
+- [`charmcraft`](https://documentation.ubuntu.com/charmcraft/) (`sudo snap
+  install charmcraft --classic`)
+- [`uv`](https://docs.astral.sh/uv/) — this project's `tox` environments use
+  the `uv-venv-lock-runner`, so `tox-uv` is required alongside `tox`
+
+If you don't want to install `tox`/`tox-uv` globally, prefix commands with
+`uvx --with tox-uv`, for example `uvx --with tox-uv tox run -e unit`. This
+is also what CI uses, so it's a good way to reproduce CI locally without
+installing anything into your environment.
+
+## Running checks locally
 
 ```shell
-tox devenv -e integration
-source venv/bin/activate
+tox run -e format        # apply formatting (ruff format, ruff check --fix)
+tox run -e lint           # style checks + static typing (ruff, codespell, pyright)
+tox run -e unit           # unit tests (coverage + pytest)
+tox run -e integration    # integration tests (needs a bootstrapped LXD controller)
+tox                       # runs format, lint, unit
 ```
 
-## Testing
-
-This project uses `tox` for managing test environments. There are some pre-configured environments
-that can be used for linting and formatting code when you're preparing contributions to the charm:
+Or, without installing `tox` yourself:
 
 ```shell
-tox run -e format        # update your code according to linting rules
-tox run -e lint          # code style
-tox run -e static        # static type checking
-tox run -e unit          # unit tests
-tox run -e integration   # integration tests
-tox                      # runs 'format', 'lint', 'static', and 'unit' environments
+uvx --with tox-uv tox run -e lint
+uvx --with tox-uv tox run -e unit
 ```
 
-## Build the charm
+Integration tests deploy the charm to a real Juju model, so they need a
+bootstrapped controller:
 
-Build the charm in this git repository using:
+```shell
+juju bootstrap localhost lxd
+tox run -e integration
+```
+
+The integration suite does not pack the charm for you: it uses the
+`.charm` file in the project directory (or the one named in `CHARM_PATH`):
 
 ```shell
 charmcraft pack
+CHARM_PATH=$(ls *.charm) tox run -e integration
 ```
 
-<!-- You may want to include any contribution/style guidelines in this document>
+## Packing and deploying locally
+
+```shell
+charmcraft pack
+juju deploy ./exim_amd64.charm exim
+```
+
+To iterate quickly on a deployed unit, `charmcraft pack` again and
+`juju refresh --path ./exim_amd64.charm exim`.
+
+## Pull request guidelines
+
+- Keep PRs small and focused on a single change; it's easier to review and
+  to bisect if something regresses.
+- Add or update tests for any behaviour change (unit tests at minimum;
+  integration tests for anything that touches relations, actions, or
+  reconciliation end-to-end).
+- Make sure `tox run -e lint` and `tox run -e unit` pass before opening
+  the PR — CI runs both.
+- Write commit subjects and PR titles that describe the change concisely,
+  e.g. `fix: correct dkim selector validation` or
+  `add: expose message-size-limit config option`.
+- Update `README.md` and/or `charmcraft.yaml` descriptions when you add or
+  change config options, actions, or relations.
+
+## Getting help / discussing changes
+
+For bugs and feature proposals, please open a
+[GitHub issue](https://github.com/tonymeyer/exim-operator/issues). For
+anything else, see the contact details in `charmcraft.yaml` or reach out
+to the maintainer, Tony Meyer (tony.meyer@gmail.com).

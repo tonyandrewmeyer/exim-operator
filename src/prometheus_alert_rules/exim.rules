@@ -1,0 +1,108 @@
+groups:
+  - name: exim.rules
+    rules:
+      - alert: EximDown
+        expr: exim_up == 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Exim is not running on {{ $labels.juju_unit }}."
+          description: >
+            The exim4 systemd unit has not been active for at least 5
+            minutes on {{ $labels.juju_unit }} (model
+            {{ $labels.juju_model }}). Mail is not being sent or
+            received on this unit.
+
+            Investigate with:
+              juju ssh {{ $labels.juju_unit }} -- systemctl status exim4
+              juju run {{ $labels.juju_unit }} check-paniclog
+
+            Check the unit's journal (journalctl -u exim4) for the
+            reason the service stopped or failed to start.
+
+      - alert: EximPaniclogNonEmpty
+        expr: exim_paniclog_bytes > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Exim paniclog is non-empty on {{ $labels.juju_unit }}."
+          description: >
+            {{ $labels.juju_unit }} has a non-empty Exim paniclog
+            ({{ $value }} bytes) that has persisted for at least 5
+            minutes. Paniclog entries indicate serious internal
+            errors such as configuration problems, permission issues
+            or a full disk, and are not written for ordinary delivery
+            failures.
+
+            Run the check-paniclog action to see the contents:
+              juju run {{ $labels.juju_unit }} check-paniclog
+
+            Once the underlying problem is fixed, acknowledge and
+            clear the log with:
+              juju run {{ $labels.juju_unit }} check-paniclog clear=true
+
+      - alert: EximQueueBacklog
+        expr: exim_queue_length > 100
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Exim queue backlog on {{ $labels.juju_unit }} ({{ $value }} messages)."
+          description: >
+            {{ $labels.juju_unit }} has had more than 100 messages
+            queued for at least 30 minutes, suggesting deliveries are
+            failing or being deferred faster than they are retried.
+
+            Run the queue-summary action to see a breakdown by
+            destination domain:
+              juju run {{ $labels.juju_unit }} queue-summary
+
+            If the backlog is due to a transient issue that has since
+            been resolved (e.g. a downstream host or smarthost was
+            unreachable), trigger an immediate queue run:
+              juju run {{ $labels.juju_unit }} flush-queue force=true
+
+      - alert: EximFrozenMessages
+        expr: exim_queue_frozen > 10
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $value }} frozen messages on {{ $labels.juju_unit }}."
+          description: >
+            {{ $labels.juju_unit }} has had more than 10 frozen
+            messages in its queue for at least an hour. Frozen
+            messages are not retried automatically and often indicate
+            repeated bounces, an address routing misconfiguration, or
+            messages requiring manual intervention (e.g. after
+            generate-dkim-key/config changes).
+
+            List the frozen messages with:
+              juju run {{ $labels.juju_unit }} queue-list frozen-only=true
+
+            Investigate the cause and then either thaw-message to
+            retry delivery or remove-message to discard messages that
+            cannot be delivered.
+
+      - alert: EximQueueStale
+        expr: exim_queue_oldest_age_seconds > 43200
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Oldest queued message on {{ $labels.juju_unit }} is over 12h old."
+          description: >
+            The oldest message in the queue on {{ $labels.juju_unit }}
+            has been waiting for more than 12 hours
+            ({{ $value }} seconds) for at least 30 minutes, indicating
+            deliveries are stalled for at least one destination.
+
+            Run the queue-summary action to see which destination is
+            affected:
+              juju run {{ $labels.juju_unit }} queue-summary
+
+            Then use queue-list (optionally older-than="12h") to find
+            the specific message IDs, and flush-queue to retry once
+            the delivery problem is resolved.

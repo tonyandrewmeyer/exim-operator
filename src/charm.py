@@ -102,6 +102,29 @@ class EximCharm(ops.CharmBase):
     def _split_list(value: str) -> list[str]:
         return [item.strip() for item in str(value).split(",") if item.strip()]
 
+    def _parse_domains(self, value: str, option: str) -> list[str]:
+        domains = [d.lower() for d in self._split_list(value)]
+        for domain in domains:
+            if not _DOMAIN_RE.match(domain):
+                raise InvalidConfigError(f"invalid domain {domain!r} in {option}")
+        return domains
+
+    def _parse_relay_nets(self, value: str) -> list[str]:
+        nets = self._split_list(value)
+        for net in nets:
+            try:
+                ipaddress.ip_network(net, strict=False)
+            except ValueError:
+                raise InvalidConfigError(f"invalid relay-nets entry {net!r}") from None
+        return nets
+
+    @staticmethod
+    def _checked(value: str, pattern: re.Pattern, message: str) -> str:
+        value = value.strip()
+        if not pattern.match(value):
+            raise InvalidConfigError(message.format(value=value))
+        return value
+
     def _parse_config(self) -> dict:
         """Turn charm config into template context, validating as we go.
 
@@ -112,28 +135,21 @@ class EximCharm(ops.CharmBase):
         if not _DOMAIN_RE.match(hostname.lower()):
             raise InvalidConfigError(f"primary-hostname {hostname!r} is not a valid FQDN")
 
-        local_domains = [d.lower() for d in self._split_list(cfg["local-domains"])]
-        relay_domains = [d.lower() for d in self._split_list(cfg["relay-domains"])]
-        for domain in local_domains + relay_domains:
-            if not _DOMAIN_RE.match(domain):
-                raise InvalidConfigError(f"invalid domain name {domain!r}")
-
-        relay_nets = self._split_list(cfg["relay-nets"])
-        for net in relay_nets:
-            try:
-                ipaddress.ip_network(net, strict=False)
-            except ValueError:
-                raise InvalidConfigError(f"invalid relay-nets entry {net!r}") from None
+        local_domains = self._parse_domains(str(cfg["local-domains"]), "local-domains")
+        relay_domains = self._parse_domains(str(cfg["relay-domains"]), "relay-domains")
+        relay_nets = self._parse_relay_nets(str(cfg["relay-nets"]))
 
         smarthost = str(cfg["smarthost"]).strip()
-        if smarthost and not _SMARTHOST_RE.match(smarthost):
-            raise InvalidConfigError(
-                f"invalid smarthost {smarthost!r} (use 'host' or 'host::port')"
+        if smarthost:
+            smarthost = self._checked(
+                smarthost,
+                _SMARTHOST_RE,
+                "invalid smarthost {value!r} (use 'host' or 'host::port')",
             )
 
-        size_limit = str(cfg["message-size-limit"]).strip()
-        if not _SIZE_RE.match(size_limit):
-            raise InvalidConfigError(f"invalid message-size-limit {size_limit!r}")
+        size_limit = self._checked(
+            str(cfg["message-size-limit"]), _SIZE_RE, "invalid message-size-limit {value!r}"
+        )
 
         interval = str(cfg["queue-run-interval"]).strip()
         try:
@@ -141,15 +157,12 @@ class EximCharm(ops.CharmBase):
         except exim.EximError:
             raise InvalidConfigError(f"invalid queue-run-interval {interval!r}") from None
 
-        selector = str(cfg["dkim-selector"]).strip()
-        if not _SELECTOR_RE.match(selector):
-            raise InvalidConfigError(f"invalid dkim-selector {selector!r}")
-        dkim_domains = [d.lower() for d in self._split_list(cfg["dkim-domains"])]
-        for domain in dkim_domains:
-            if not _DOMAIN_RE.match(domain):
-                raise InvalidConfigError(f"invalid dkim-domains entry {domain!r}")
+        selector = self._checked(
+            str(cfg["dkim-selector"]), _SELECTOR_RE, "invalid dkim-selector {value!r}"
+        )
+        dkim_domains = self._parse_domains(str(cfg["dkim-domains"]), "dkim-domains")
 
-        dnsbl_domains = self._split_list(cfg["dnsbl-domains"])
+        dnsbl_domains = self._split_list(str(cfg["dnsbl-domains"]))
 
         daemon_ports = [25]
         if cfg["enable-submission-port"]:
@@ -328,9 +341,7 @@ class EximCharm(ops.CharmBase):
         notes = []
         missing = set(context["dkim_domains"]) - set(exim.dkim_domains_with_keys())
         if missing:
-            notes.append(
-                f"no DKIM key for {', '.join(sorted(missing))} (run generate-dkim-key)"
-            )
+            notes.append(f"no DKIM key for {', '.join(sorted(missing))} (run generate-dkim-key)")
         if exim.read_paniclog().strip():
             notes.append("paniclog is non-empty (run check-paniclog)")
         try:

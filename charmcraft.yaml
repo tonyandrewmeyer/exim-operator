@@ -294,8 +294,8 @@ actions:
     description: >
       Generate a DKIM signing keypair for a domain and return the DNS
       TXT record to publish. Add the domain to dkim-domains config to
-      start signing. Runs on any unit; keys are distributed to all
-      units via peer relation data.
+      start signing. Must be run on the leader unit; keys are
+      distributed to all units via an application secret.
     params:
       domain:
         type: string

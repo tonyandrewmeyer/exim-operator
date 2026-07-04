@@ -464,7 +464,10 @@ def clear_paniclog() -> None:
 
 def install_exporter() -> None:
     """Install and start the Prometheus metrics exporter."""
-    shutil.copy(_FILES / "exim_exporter.py", EXPORTER_BIN)
+    source = (_FILES / "exim_exporter.py").read_text()
+    code_changed = not EXPORTER_BIN.exists() or EXPORTER_BIN.read_text() != source
+    if code_changed:
+        shutil.copy(_FILES / "exim_exporter.py", EXPORTER_BIN)
     EXPORTER_BIN.chmod(0o755)
     unit = f"""\
 [Unit]
@@ -488,5 +491,7 @@ WantedBy=multi-user.target
         EXPORTER_UNIT.write_text(unit)
         systemd.daemon_reload()
     systemd.service_resume(EXPORTER_SERVICE)
-    if not systemd.service_running(EXPORTER_SERVICE):
+    if code_changed:
+        systemd.service_restart(EXPORTER_SERVICE)
+    elif not systemd.service_running(EXPORTER_SERVICE):
         systemd.service_start(EXPORTER_SERVICE)

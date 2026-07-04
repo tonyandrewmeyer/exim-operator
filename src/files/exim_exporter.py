@@ -36,9 +36,7 @@ _cache = {"at": 0.0, "text": ""}
 
 def _queue_metrics() -> tuple[int, int, int]:
     """Return (length, frozen, oldest age in seconds) from exim -bp."""
-    out = subprocess.run(
-        [EXIM, "-bp"], capture_output=True, text=True, timeout=120
-    ).stdout
+    out = subprocess.run([EXIM, "-bp"], capture_output=True, text=True, timeout=120).stdout
     length = frozen = oldest = 0
     for line in out.splitlines():
         if "*** frozen ***" in line:
@@ -53,9 +51,7 @@ def _queue_metrics() -> tuple[int, int, int]:
 
 
 def _exim_up() -> int:
-    result = subprocess.run(
-        ["systemctl", "is-active", "--quiet", "exim4"], timeout=30
-    )
+    result = subprocess.run(["systemctl", "is-active", "--quiet", "exim4"], timeout=30)
     return 1 if result.returncode == 0 else 0
 
 
@@ -98,7 +94,10 @@ def collect() -> str:
 
 
 class Handler(BaseHTTPRequestHandler):
+    """Serve /metrics."""
+
     def do_GET(self):  # noqa: N802 - http.server API
+        """Handle a scrape."""
         if self.path != "/metrics":
             self.send_response(404)
             self.end_headers()
@@ -110,8 +109,8 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def log_message(self, *args):  # silence per-request stderr noise
-        pass
+    def log_message(self, format: str, *args) -> None:  # noqa: A002 - stdlib API
+        """Silence per-request stderr noise."""
 
 
 if __name__ == "__main__":
