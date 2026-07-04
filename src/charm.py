@@ -164,6 +164,10 @@ class EximCharm(ops.CharmBase):
 
         dnsbl_domains = self._split_list(str(cfg["dnsbl-domains"]))
 
+        spf_mode = str(cfg["spf-mode"]).strip().lower()
+        if spf_mode not in ("off", "log", "reject"):
+            raise InvalidConfigError(f"invalid spf-mode {spf_mode!r} (off, log, or reject)")
+
         daemon_ports = [25]
         if cfg["enable-submission-port"]:
             daemon_ports.append(587)
@@ -178,6 +182,9 @@ class EximCharm(ops.CharmBase):
             "smarthost": smarthost,
             "smarthost_auth": False,  # set later if credentials are available
             "smarthost_auth_file": str(exim.SMARTHOST_AUTH_FILE),
+            "submission_auth": False,  # set later if credentials are available
+            "submission_passwd_file": str(exim.SUBMISSION_PASSWD_FILE),
+            "spf_mode": spf_mode,
             "daemon_ports": daemon_ports,
             "smtps_enabled": bool(cfg["enable-smtps-port"]),
             "message_size_limit": size_limit,
@@ -215,6 +222,30 @@ class EximCharm(ops.CharmBase):
             )
         return username, password
 
+    def _submission_users(self) -> list[tuple[str, str]] | None:
+        """Fetch submission AUTH users from the configured user secret."""
+        secret_id = self.config.get("submission-credentials")
+        if not secret_id:
+            return None
+        try:
+            secret = self.model.get_secret(id=str(secret_id))
+            content = secret.get_content(refresh=True)
+        except (ops.SecretNotFoundError, ops.ModelError) as e:
+            raise InvalidConfigError(
+                "cannot read submission-credentials secret (has it been granted? "
+                f"'juju grant-secret <name> {self.app.name}'): {e}"
+            ) from None
+        users_text = content.get("users")
+        if not users_text:
+            raise InvalidConfigError(
+                "submission-credentials secret must have a 'users' key "
+                "(one 'username:password' per line)"
+            )
+        try:
+            return exim.parse_submission_users(users_text)
+        except exim.EximError as e:
+            raise InvalidConfigError(f"submission-credentials: {e}") from None
+
     # ----------------------------------------------------------------
     # Reconciliation
     # ----------------------------------------------------------------
@@ -238,6 +269,7 @@ class EximCharm(ops.CharmBase):
         try:
             context = self._parse_config()
             credentials = self._smarthost_credentials(context)
+            submission_users = self._submission_users()
         except InvalidConfigError as e:
             logger.warning("invalid configuration: %s", e)
             return  # collect-status reports the details
@@ -249,6 +281,12 @@ class EximCharm(ops.CharmBase):
             context["smarthost_auth"] = True
         else:
             exim.remove_smarthost_auth()
+
+        if submission_users:
+            exim.write_submission_users(submission_users)
+            context["submission_auth"] = True
+        else:
+            exim.remove_submission_users()
 
         changed |= self._reconcile_tls(context["primary_hostname"])
         changed |= self._reconcile_dkim_keys()
@@ -329,6 +367,7 @@ class EximCharm(ops.CharmBase):
             credentials = self._smarthost_credentials(context)
             # Validate the same config _reconcile would deploy.
             context["smarthost_auth"] = credentials is not None
+            context["submission_auth"] = self._submission_users() is not None
         except InvalidConfigError as e:
             event.add_status(ops.BlockedStatus(str(e)))
             return

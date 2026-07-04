@@ -30,6 +30,11 @@ hostlist relay_from_hosts = <; ::1 ; 127.0.0.0/8{% for net in relay_nets %} ; {{
 # Access control lists: entry points for policy decisions.
 acl_smtp_rcpt = acl_check_rcpt
 acl_smtp_data = acl_check_data
+acl_smtp_dkim = acl_check_dkim
+
+# Never offer AUTH on unencrypted connections: PLAIN/LOGIN carry the
+# password in the clear.
+auth_advertise_hosts = ${if def:tls_in_cipher {*}{}}
 
 # Listeners. Port 25 is always on; 587 (submission, STARTTLS enforced
 # in the RCPT ACL) and 465 (implicit TLS) are charm config options.
@@ -146,6 +151,14 @@ acl_check_rcpt:
   accept  hosts         = +relay_from_hosts
           control       = submission/sender_retain
           control       = dkim_disable_verify
+{% if submission_auth %}
+
+  # Clients that authenticated (charm config: submission-credentials)
+  # may also relay. AUTH is only advertised after TLS is established.
+  accept  authenticated = *
+          control       = submission/sender_retain
+          control       = dkim_disable_verify
+{% endif %}
 
   # Everything below applies to mail arriving from the outside world.
 
@@ -168,9 +181,40 @@ acl_check_rcpt:
 
 {% endif %}
 
-  # Note: no SPF check here — Ubuntu's exim4-daemon-heavy is not built
-  # with SPF support. DKIM verification of inbound mail happens
-  # automatically and is recorded in the logs.
+{% if spf_mode != 'off' %}
+  # SPF (charm config: spf-mode). Ubuntu's exim4-daemon-heavy is not
+  # built with native SPF support, so the check shells out to
+  # spf-tools-perl, once per message; the result word (pass, fail,
+  # softfail, neutral, none, error) is kept in $acl_m_spf and recorded
+  # in an Authentication-Results header in the DATA ACL. Bounces (null
+  # sender) are checked against the HELO identity instead.
+  # Note: ${run} splits its command into arguments before expanding
+  # them, so no ${...} item in it may contain whitespace — hence the
+  # scope/identity are computed into variables first.
+  warn    condition     = ${if !def:acl_m_spf}
+          set acl_m_spf_scope = ${if def:sender_address_domain {mfrom}{helo}}
+          set acl_m_spf_id = ${if def:sender_address_domain {$sender_address}{$sender_helo_name}}
+          set acl_m_spf = ${extract{1}{ }{${sg{${run{/usr/bin/spfquery.mail-spf-perl \
+                          --ip $sender_host_address \
+                          --scope $acl_m_spf_scope \
+                          --identity $acl_m_spf_id}{$value}{$value}}}{[\n\r]}{ }}}}
+  warn    condition     = ${if eq{$acl_m_spf}{}}
+          set acl_m_spf = error
+{% if spf_mode == 'reject' %}
+
+  deny    condition     = ${if eq{$acl_m_spf}{fail}}
+          message       = SPF: $sender_host_address is not authorized to send mail for \
+                          ${if def:sender_address_domain{$sender_address_domain}{$sender_helo_name}}
+
+  defer   condition     = ${if eq{$acl_m_spf}{temperror}}
+          message       = Temporary SPF/DNS failure, please try again later
+{% endif %}
+{% else %}
+
+  # SPF checking disabled (charm config: spf-mode=off). DKIM
+  # verification of inbound mail still happens and is recorded in the
+  # logs and Authentication-Results header.
+{% endif %}
 
   # Only accept recipients in domains we serve; everything else is a
   # relay attempt.
@@ -180,6 +224,17 @@ acl_check_rcpt:
   # And the recipient must be routable (catches unknown local users at
   # RCPT time instead of generating backscatter bounces later).
   require verify        = recipient
+
+  accept
+
+# Called once per DKIM signature on inbound messages (verification is
+# automatic for external mail; relay clients disable it above). The
+# results feed the Authentication-Results header. Per RFC 6376, a
+# broken signature is treated like no signature — never rejected here.
+acl_check_dkim:
+
+  warn    set acl_m_dkim = ${if def:acl_m_dkim{$acl_m_dkim; }}dkim=$dkim_verify_status \
+                           header.d=$dkim_cur_signer
 
   accept
 
@@ -195,6 +250,17 @@ acl_check_data:
   deny    !verify       = header_syntax
           message       = header syntax
           log_message   = header syntax ($acl_verify_message)
+
+  # Record authentication results (RFC 8601) for downstream filters
+  # and clients. Full DMARC evaluation is not available in Ubuntu's
+  # Exim build; consumers can act on these results instead.
+  warn    condition     = ${if or {\
+                          {def:acl_m_spf}\
+                          {def:acl_m_dkim}} }
+          add_header    = :at_start:Authentication-Results: {{ primary_hostname }};\
+                          ${if def:acl_m_spf{ spf=$acl_m_spf \
+                          smtp.mailfrom=${if def:sender_address_domain{$sender_address_domain}{$sender_helo_name}};}}\
+                          ${if def:acl_m_dkim{ $acl_m_dkim}}
 
   accept
 
@@ -363,6 +429,30 @@ begin rewrite
 ######################################################################
 
 begin authenticators
+{% if submission_auth %}
+
+# Server-side AUTH for message submission (charm config:
+# submission-credentials). Only advertised once TLS is up (see
+# auth_advertise_hosts), so credentials never cross in the clear.
+# Authenticated clients may relay (see acl_check_rcpt).
+plain_server:
+  driver = plaintext
+  public_name = PLAIN
+  server_prompts = :
+  server_condition = ${if and {\
+                     {!eq{$auth2}{}}\
+                     {eq{$auth3}{${lookup{$auth2}lsearch{{ '{' }}{{ submission_passwd_file }}}{$value}fail}}}} }
+  server_set_id = $auth2
+  server_advertise_condition = ${if def:tls_in_cipher}
+
+login_server:
+  driver = plaintext
+  public_name = LOGIN
+  server_prompts = <| Username: | Password:
+  server_condition = ${if eq{$auth2}{${lookup{$auth1}lsearch{{ '{' }}{{ submission_passwd_file }}}{$value}fail}}}
+  server_set_id = $auth1
+  server_advertise_condition = ${if def:tls_in_cipher}
+{% endif %}
 {% if smarthost_auth %}
 
 # Client-side authentication to the smarthost. Credentials live in

@@ -205,3 +205,50 @@ def test_submission_port(juju: jubilant.Juju, unit_ip: str):
         code, message = smtp.docmd("RCPT", "TO:<someone@relay-target.example.com>")
         assert code in (550, 554), f"expected policy refusal before TLS, got {code} {message}"
         assert b"STARTTLS" in message or b"relay" in message
+
+
+def test_submission_auth(juju: jubilant.Juju, unit_ip: str):
+    """AUTH is TLS-gated; authenticated clients may relay."""
+    secret_uri = juju.cli("add-secret", "submission-users", "users=app1:integration-pw").strip()
+    juju.cli("grant-secret", "submission-users", APP)
+    juju.config(APP, {"submission-credentials": secret_uri})
+    _wait_active(juju)
+
+    context = ssl.create_default_context()
+    context.check_hostname = False
+    context.verify_mode = ssl.CERT_NONE
+
+    deadline = time.time() + 60
+    while time.time() < deadline:
+        with smtplib.SMTP(unit_ip, 587, timeout=15) as smtp:
+            smtp.ehlo("integration.test")
+            plain_auth = smtp.has_extn("auth")
+            smtp.starttls(context=context)
+            smtp.ehlo("integration.test")
+            tls_auth = smtp.has_extn("auth")
+            if tls_auth:
+                break
+        time.sleep(5)
+    assert not plain_auth, "AUTH must not be advertised before TLS"
+    assert tls_auth, "AUTH was never advertised after STARTTLS"
+
+    # Wrong password is refused.
+    with smtplib.SMTP(unit_ip, 587, timeout=15) as smtp:
+        smtp.ehlo("integration.test")
+        smtp.starttls(context=context)
+        smtp.ehlo("integration.test")
+        with pytest.raises(smtplib.SMTPAuthenticationError):
+            smtp.login("app1", "wrong-password")
+
+    # Correct credentials allow relaying (RCPT accepted; RSET before DATA
+    # so nothing is actually queued).
+    with smtplib.SMTP(unit_ip, 587, timeout=15) as smtp:
+        smtp.ehlo("integration.test")
+        smtp.starttls(context=context)
+        smtp.ehlo("integration.test")
+        smtp.login("app1", "integration-pw")
+        code, _ = smtp.docmd("MAIL", "FROM:<app1@apps.internal>")
+        assert code == 250
+        code, message = smtp.docmd("RCPT", "TO:<someone@relay-target.example.com>")
+        assert code == 250, f"authenticated relay refused: {code} {message}"
+        smtp.rset()

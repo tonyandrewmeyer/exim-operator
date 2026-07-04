@@ -56,6 +56,9 @@ def _minimal_context() -> dict:
         "smarthost": "",
         "smarthost_auth": False,
         "smarthost_auth_file": "/etc/exim4/smarthost.auth",
+        "submission_auth": False,
+        "submission_passwd_file": "/etc/exim4/submission.passwd",
+        "spf_mode": "off",
         "daemon_ports": [25],
         "smtps_enabled": False,
         "message_size_limit": "50M",
@@ -86,6 +89,8 @@ def _full_context() -> dict:
             "dnsbl_domains": ["zen.spamhaus.org"],
             "dkim_enabled": True,
             "dkim_domains": ["example.com", "foo.org"],
+            "submission_auth": True,
+            "spf_mode": "reject",
         }
     )
     return context
@@ -103,7 +108,12 @@ def test_render_config_minimal():
     assert "daemon_smtp_ports = 25" in text
     assert "dkim_private_key" not in text
     assert "smarthost_plain:" not in text
+    assert "plain_server:" not in text
+    assert "spfquery" not in text
     assert "begin authenticators" in text  # section header always present
+    # DKIM verification results are always recorded for external mail.
+    assert "acl_check_dkim" in text
+    assert "Authentication-Results" in text
 
 
 def test_render_config_full():
@@ -119,6 +129,44 @@ def test_render_config_full():
     assert "smarthost_login:" in text
     assert "hosts_require_auth = *" in text
     assert "route_list = * smarthost.example.com::587" in text
+    assert "plain_server:" in text
+    assert "login_server:" in text
+    assert "auth_advertise_hosts" in text
+    assert "spfquery.mail-spf-perl" in text
+    assert "SPF: $sender_host_address is not authorized" in text
+
+
+def test_render_config_spf_log_mode_has_no_reject():
+    context = _full_context()
+    context["spf_mode"] = "log"
+    text = exim.render_config(context)
+    assert "spfquery.mail-spf-perl" in text
+    assert "SPF: $sender_host_address is not authorized" not in text
+
+
+# ----------------------------------------------------------------------
+# parse_submission_users
+# ----------------------------------------------------------------------
+
+
+def test_parse_submission_users():
+    users = exim.parse_submission_users("app1:secret one\napp2:s:with:colons\n\n")
+    assert users == [("app1", "secret one"), ("app2", "s:with:colons")]
+
+
+@pytest.mark.parametrize("text", ["", "nocolon", ":nopass", "user:", "bad user:pw"])
+def test_parse_submission_users_invalid(text):
+    with pytest.raises(exim.EximError):
+        exim.parse_submission_users(text)
+
+
+def test_write_submission_users(monkeypatch, tmp_path):
+    passwd = tmp_path / "submission.passwd"
+    monkeypatch.setattr(exim, "SUBMISSION_PASSWD_FILE", passwd)
+    exim.write_submission_users([("app1", "pw1"), ("app2", "pw2")])
+    assert passwd.read_text() == "app1: pw1\napp2: pw2\n"
+    exim.remove_submission_users()
+    assert not passwd.exists()
 
 
 # ----------------------------------------------------------------------

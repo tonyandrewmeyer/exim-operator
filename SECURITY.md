@@ -32,8 +32,8 @@ reports:
   relay (for example, a `relay-nets` value that is broader than what the
   operator configured, or mail being relayed for networks/hosts outside
   `relay-nets`).
-- Ways that Juju secrets (`smarthost-credentials`, DKIM private keys) could
-  be exposed to unintended parties.
+- Ways that Juju secrets (`smarthost-credentials`, `submission-credentials`,
+  DKIM private keys) could be exposed to unintended parties.
 - TLS misconfiguration that would allow credentials or mail content to be
   sent in the clear when TLS was expected.
 

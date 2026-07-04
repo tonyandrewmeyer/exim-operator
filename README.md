@@ -6,10 +6,11 @@
 A [Juju](https://juju.is/) machine charm that deploys and operates
 [Exim](https://www.exim.org/), a mature, highly configurable mail transfer
 agent (MTA), on Ubuntu. It handles both inbound mail (MX / local delivery /
-inbound relay for your domains) and outbound mail (direct delivery or via an
-authenticated smarthost), with TLS enabled out of the box and day-2
-operations — queue management, DKIM signing, paniclog monitoring, and
-observability — built in.
+inbound relay for your domains, with SPF/DKIM verification) and outbound
+mail (direct delivery, authenticated submission, or via an authenticated
+smarthost), with TLS enabled out of the box and day-2 operations — queue
+management, DKIM signing, paniclog monitoring, and observability — built
+in.
 
 ## Quick start
 
@@ -64,9 +65,30 @@ juju config exim enable-submission-port=true
 ```
 
 `enable-submission-port` additionally listens on port 587 (STARTTLS
-required); only hosts in `relay-nets` may relay, and this charm does not
-offer SMTP AUTH on submission, so keep `relay-nets` scoped to trusted
-networks.
+required); only hosts in `relay-nets`, or clients that authenticate (see
+below), may relay, so keep `relay-nets` scoped to trusted networks.
+
+### SMTP AUTH for submission
+
+Let remote clients (mail clients, application servers) authenticate and
+relay through this unit, instead of relying on IP-based `relay-nets`:
+
+```shell
+juju add-secret submission users="app1:secret1
+app2:secret2"
+juju grant-secret submission exim
+juju config exim enable-submission-port=true \
+    submission-credentials=<secret-uri>
+```
+
+The secret holds a `users` key with one `username:password` pair per
+line. AUTH (PLAIN/LOGIN) is only advertised once TLS is established
+(STARTTLS on 25/587, or implicit TLS if `enable-smtps-port` is set on
+465) so credentials never cross in the clear. Authenticated clients may
+relay from any address, not just `relay-nets`, so treat these
+credentials like any other relay-granting secret. Rotate credentials
+with `juju update-secret submission users=...`; the charm picks up the
+change automatically without needing a manual restart.
 
 ### Send via an upstream smarthost with credentials
 
@@ -96,6 +118,45 @@ Fetch the DNS records for all configured DKIM keys at any time with:
 ```shell
 juju run exim/leader get-dkim-dns-records
 ```
+
+### Inbound mail authentication (SPF / DKIM / DMARC)
+
+Check senders' SPF records for mail arriving from outside `relay-nets`:
+
+```shell
+juju config exim spf-mode=log   # off | log (default) | reject
+```
+
+The check runs via `spf-tools-perl` (`spfquery`), since Ubuntu's
+`exim4-daemon-heavy` is not built with native SPF support. The result
+(pass/fail/softfail/neutral/none/error) is recorded in the log and in an
+`Authentication-Results` header (RFC 8601), stamped with the unit's
+`primary-hostname`. `spf-mode=reject` refuses mail whose sender domain
+publishes a hard fail and temporarily defers on SPF DNS errors; `off`
+skips SPF processing entirely. `log` is the default because plain mail
+forwarding breaks SPF — enforcing with `reject` can bounce legitimate
+forwarded mail, so only turn it on once you've confirmed it fits your
+inbound traffic.
+
+DKIM signature verification on inbound external mail happens
+automatically, with no configuration needed: Exim checks any DKIM
+signatures present, and each signer's result
+(`dkim=pass/fail header.d=domain`) is logged and appended to the same
+`Authentication-Results` header. Per RFC 6376, messages with broken or
+invalid signatures are never rejected outright — they're just reported
+as if unsigned.
+
+Full DMARC evaluation and enforcement is **not** available: Ubuntu's
+Exim build lacks `SUPPORT_DMARC`, and a correct DMARC implementation
+needs Public-Suffix-List-based organizational-domain alignment that
+this charm doesn't attempt. Instead, the `Authentication-Results`
+header gives downstream consumers (a content filter like
+SpamAssassin/rspamd, or the receiving MUA/MDA) the SPF and DKIM signals
+they need to apply DMARC-style policy themselves. For DMARC alignment
+of *your own* domains, the pieces this charm gives you are outbound
+DKIM signing (see above) and the SPF DNS records you publish for
+`primary-hostname`/`local-domains` — DMARC checks those on the
+receiving end, not anything this unit evaluates.
 
 ### TLS certificates
 
@@ -189,11 +250,15 @@ juju add-unit exim -n 2
 
 - **`relay-nets`**: keep this as tight as possible. An overly broad value
   turns this unit into an open relay that spammers will find and abuse.
-- **Credentials**: smarthost credentials are stored in a Juju user secret
-  (`smarthost-credentials`), never in plain charm config.
-- **TLS**: submission (587) requires STARTTLS, and smarthost
-  authentication should only ever be sent over TLS — this is enforced by
-  Exim's configuration as rendered by the charm.
+- **Credentials**: smarthost and submission credentials are stored in
+  Juju user secrets (`smarthost-credentials`, `submission-credentials`),
+  never in plain charm config.
+- **TLS**: submission (587) requires STARTTLS, and both smarthost and
+  submission authentication are only ever sent/accepted over TLS — this
+  is enforced by Exim's configuration as rendered by the charm.
+- **`submission-credentials`**: authenticated clients may relay from any
+  address, not just `relay-nets` — rotate credentials with
+  `juju update-secret` if one is suspected to have leaked.
 
 ## Project links
 

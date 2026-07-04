@@ -69,6 +69,8 @@ def mocks(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         write_defaults=MagicMock(return_value=False),
         write_smarthost_auth=MagicMock(),
         remove_smarthost_auth=MagicMock(),
+        write_submission_users=MagicMock(),
+        remove_submission_users=MagicMock(),
         ensure_self_signed_tls=MagicMock(return_value=False),
         write_tls=MagicMock(return_value=False),
         queue_length=MagicMock(return_value=0),
@@ -672,6 +674,53 @@ def test_smarthost_credentials_success_enables_auth(mocks):
     # smarthost_auth flag baked into the context.
     first_call_context = mocks.render_config.call_args_list[0].args[0]
     assert first_call_context["smarthost_auth"] is True
+
+
+def test_submission_credentials_success_enables_auth(mocks):
+    secret = testing.Secret(tracked_content={"users": "app1:pw1\napp2:pw2"})
+    ctx = testing.Context(EximCharm)
+    state = testing.State(
+        config=base_config(**{"submission-credentials": secret.id}),
+        secrets={secret},
+    )
+
+    ctx.run(ctx.on.config_changed(), state)
+
+    mocks.write_submission_users.assert_called_once_with([("app1", "pw1"), ("app2", "pw2")])
+    first_call_context = mocks.render_config.call_args_list[0].args[0]
+    assert first_call_context["submission_auth"] is True
+
+
+def test_submission_credentials_bad_content_is_blocked(mocks):
+    secret = testing.Secret(tracked_content={"users": "no-colon-here"})
+    ctx = testing.Context(EximCharm)
+    state = testing.State(
+        config=base_config(**{"submission-credentials": secret.id}),
+        secrets={secret},
+    )
+
+    state_out = ctx.run(ctx.on.config_changed(), state)
+
+    assert isinstance(state_out.unit_status, testing.BlockedStatus)
+    assert "submission" in state_out.unit_status.message
+
+
+def test_no_submission_credentials_removes_users(mocks):
+    ctx = testing.Context(EximCharm)
+    state_out = ctx.run(ctx.on.config_changed(), testing.State(config=base_config()))
+
+    assert isinstance(state_out.unit_status, testing.ActiveStatus)
+    mocks.remove_submission_users.assert_called()
+
+
+def test_invalid_spf_mode_is_blocked(mocks):
+    ctx = testing.Context(EximCharm)
+    state_out = ctx.run(
+        ctx.on.config_changed(), testing.State(config=base_config(**{"spf-mode": "bogus"}))
+    )
+
+    assert isinstance(state_out.unit_status, testing.BlockedStatus)
+    assert "spf-mode" in state_out.unit_status.message
 
 
 # ----------------------------------------------------------------------

@@ -31,7 +31,9 @@ from cryptography.x509.oid import NameOID
 
 logger = logging.getLogger(__name__)
 
-PACKAGES = ["exim4-daemon-heavy", "exim4-base"]
+# spf-tools-perl provides spfquery.mail-spf-perl for the SPF ACL checks
+# (Ubuntu's Exim is not built with native SPF support).
+PACKAGES = ["exim4-daemon-heavy", "exim4-base", "spf-tools-perl"]
 SERVICE = "exim4"
 EXPORTER_SERVICE = "exim-exporter"
 EXPORTER_PORT = 9636
@@ -46,6 +48,7 @@ TLS_CERT = TLS_DIR / "server.crt"
 TLS_KEY = TLS_DIR / "server.key"
 DKIM_DIR = CONFIG_DIR / "dkim"
 SMARTHOST_AUTH_FILE = CONFIG_DIR / "smarthost.auth"
+SUBMISSION_PASSWD_FILE = CONFIG_DIR / "submission.passwd"
 LOG_DIR = pathlib.Path("/var/log/exim4")
 MAINLOG = LOG_DIR / "mainlog"
 PANICLOG = LOG_DIR / "paniclog"
@@ -239,6 +242,40 @@ def write_smarthost_auth(username: str, password: str) -> None:
 def remove_smarthost_auth() -> None:
     """Remove stored smarthost credentials."""
     SMARTHOST_AUTH_FILE.unlink(missing_ok=True)
+
+
+def parse_submission_users(text: str) -> list[tuple[str, str]]:
+    """Parse "username:password" lines; raise EximError on bad input."""
+    users = []
+    for lineno, line in enumerate(text.splitlines(), 1):
+        line = line.strip()
+        if not line:
+            continue
+        username, sep, password = line.partition(":")
+        username = username.strip()
+        if not sep or not username or not password:
+            raise EximError(f"submission users line {lineno} is not 'username:password'")
+        if not re.fullmatch(r"[A-Za-z0-9@._-]+", username):
+            raise EximError(f"invalid submission username on line {lineno}")
+        users.append((username, password))
+    if not users:
+        raise EximError("submission users secret contains no users")
+    return users
+
+
+def write_submission_users(users: list[tuple[str, str]]) -> None:
+    """Store submission AUTH credentials, readable only by root and Exim."""
+    gid = grp.getgrnam(EXIM_GROUP).gr_gid
+    content = "".join(f"{u}: {p}\n" for u, p in users)
+    fd = os.open(SUBMISSION_PASSWD_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o640)
+    with os.fdopen(fd, "w") as f:
+        f.write(content)
+    os.chown(SUBMISSION_PASSWD_FILE, 0, gid)
+
+
+def remove_submission_users() -> None:
+    """Remove stored submission AUTH credentials."""
+    SUBMISSION_PASSWD_FILE.unlink(missing_ok=True)
 
 
 # --------------------------------------------------------------------

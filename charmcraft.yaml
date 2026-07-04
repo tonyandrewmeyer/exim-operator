@@ -140,9 +140,32 @@ config:
       default: false
       description: >
         Also listen on the message submission port (587). Submission
-        requires STARTTLS before mail can be sent. Only hosts in
-        relay-nets may relay; SMTP AUTH is not offered (use relay-nets
-        to control who may submit).
+        requires STARTTLS before mail can be sent. Hosts in relay-nets
+        and clients that authenticate (see submission-credentials) may
+        relay.
+    submission-credentials:
+      type: secret
+      description: >
+        ID of a Juju user secret holding a "users" key whose value is
+        one "username:password" pair per line. When set, SMTP AUTH
+        (PLAIN/LOGIN, only offered after TLS is established) is
+        enabled, and authenticated clients may relay through this
+        server. Create and grant it with: juju add-secret submission
+        users="app1:secret1
+        app2:secret2"; juju grant-secret submission exim.
+    spf-mode:
+      type: string
+      default: log
+      description: >
+        SPF checking of incoming mail from outside relay-nets, using
+        spf-tools-perl (Ubuntu's Exim has no built-in SPF support).
+        "off": no SPF processing. "log": record the result in the
+        logs and an Authentication-Results header. "reject": as log,
+        but also reject mail whose sender domain publishes a hard
+        fail, and temporarily defer on SPF DNS errors. "reject"
+        honours sender policies strictly but breaks plain mail
+        forwarding, which DMARC-era senders expect to survive; keep
+        "log" if in doubt.
     enable-smtps-port:
       type: boolean
       default: false
