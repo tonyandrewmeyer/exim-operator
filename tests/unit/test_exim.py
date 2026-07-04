@@ -72,6 +72,17 @@ def _minimal_context() -> dict:
         "tls_cert_path": "/etc/exim4/tls/server.crt",
         "tls_key_path": "/etc/exim4/tls/server.key",
         "queue_run_interval": "15m",
+        "spam_filter_servers": [],
+        "av_socket": "",
+        "quarantine_host": "",
+        "quarantine_port": "",
+        "quarantine_protocol": "smtp",
+        "quarantine_enabled": False,
+        "scan_authenticated": False,
+        "spam_tag_threshold_int": 50,
+        "spam_reject_threshold_int": 150,
+        "delivery_routes": False,
+        "delivery_routes_file": "/etc/exim4/delivery.routes",
     }
 
 
@@ -142,6 +153,125 @@ def test_render_config_spf_log_mode_has_no_reject():
     text = exim.render_config(context)
     assert "spfquery.mail-spf-perl" in text
     assert "SPF: $sender_host_address is not authorized" not in text
+
+
+def test_render_config_no_filtering_has_no_scan_config():
+    text = exim.render_config(_minimal_context())
+
+    assert "spamd_address" not in text
+    assert "av_scanner" not in text
+    assert "acl_m_scan" not in text
+    assert "quarantine" not in text
+    assert "delivery_routes:" not in text
+
+
+def test_render_config_spam_filter():
+    context = _full_context()
+    context["spam_filter_servers"] = [
+        "10.0.0.1 11333 variant=rspamd",
+        "10.0.0.2 11333 variant=rspamd",
+    ]
+    text = exim.render_config(context)
+
+    assert "spamd_address = 10.0.0.1 11333 variant=rspamd : 10.0.0.2 11333 variant=rspamd" in text
+    assert "spam          = Debian-exim:true/defer_ok" in text
+    assert "add_header    = X-Spam-Score: $spam_score" in text
+    assert "add_header    = X-Spam-Flag: YES" in text
+    assert "${if >={$spam_score_int}{50}}" in text
+    # Default action over the reject threshold is an SMTP-time deny.
+    assert "${if >={$spam_score_int}{150}}" in text
+    assert "message       = Rejected as spam (score $spam_score)" in text
+    assert "acl_m_quarantine" not in text
+    # Trusted (relay/authenticated) submissions are not scanned.
+    assert "warn    hosts         = +relay_from_hosts\n          set acl_m_scan = no" in text
+    assert "warn    authenticated = *\n          set acl_m_scan = no" in text
+
+
+def test_render_config_scan_authenticated_scans_everything():
+    context = _full_context()
+    context["spam_filter_servers"] = ["10.0.0.1 11333 variant=rspamd"]
+    context["scan_authenticated"] = True
+    text = exim.render_config(context)
+
+    assert "set acl_m_scan = yes" in text
+    assert "set acl_m_scan = no" not in text
+
+
+def test_render_config_antivirus():
+    context = _full_context()
+    context["av_socket"] = "/var/run/clamav/clamd.ctl"
+    text = exim.render_config(context)
+
+    assert "av_scanner = clamd:/var/run/clamav/clamd.ctl" in text
+    assert "malware       = *" in text
+    assert "message       = Malware detected: $malware_name" in text
+
+
+def test_render_config_quarantine():
+    context = _full_context()
+    context["spam_filter_servers"] = ["10.0.0.1 11333 variant=rspamd"]
+    context["quarantine_host"] = "10.0.0.9"
+    context["quarantine_port"] = "2525"
+    context["quarantine_protocol"] = "lmtp"
+    context["quarantine_enabled"] = True
+    text = exim.render_config(context)
+
+    # Over-threshold mail is marked and diverted, not rejected.
+    assert "set acl_m_quarantine = yes" in text
+    assert "Rejected as spam" not in text
+    # Releases from the quarantine host are never re-scanned.
+    assert "warn    hosts         = 10.0.0.9\n          set acl_m_scan = no" in text
+    # First router diverts marked messages; transport preserves envelope.
+    assert text.index("quarantine:") < text.index("dnslookup_relay_to_domains:")
+    assert "route_list = * 10.0.0.9" in text
+    assert "protocol = lmtp" in text
+    assert "port = 2525" in text
+    assert "max_rcpt = 1" in text
+    assert "X-Quarantine-Rcpt: $local_part@$domain" in text
+    assert "X-Quarantine-Score: $acl_m_spam_score" in text
+
+
+def test_render_config_delivery_routes():
+    context = _full_context()
+    context["delivery_routes"] = True
+    text = exim.render_config(context)
+
+    assert "delivery_routes:" in text
+    assert "route_data = ${lookup{$domain}lsearch{/etc/exim4/delivery.routes}}" in text
+    # Listed before MX-based relay routing so it takes precedence.
+    assert text.index("delivery_routes:") < text.index("dnslookup_relay_to_domains:")
+
+
+# ----------------------------------------------------------------------
+# write_delivery_routes
+# ----------------------------------------------------------------------
+
+
+def test_write_delivery_routes_idempotent(monkeypatch, tmp_path):
+    routes_file = tmp_path / "delivery.routes"
+    monkeypatch.setattr(exim, "DELIVERY_ROUTES_FILE", routes_file)
+
+    changed = exim.write_delivery_routes(
+        {"b.example.com": "mx.b.example.internal", "a.example.com": "10.1.2.3::2525"}
+    )
+
+    assert changed is True
+    content = routes_file.read_text()
+    # Sorted, lsearch "key: value" format.
+    assert content.index("a.example.com:") < content.index("b.example.com:")
+    assert "a.example.com: 10.1.2.3::2525\n" in content
+    assert "b.example.com: mx.b.example.internal\n" in content
+
+    assert (
+        exim.write_delivery_routes(
+            {"a.example.com": "10.1.2.3::2525", "b.example.com": "mx.b.example.internal"}
+        )
+        is False
+    )
+
+    assert exim.remove_delivery_routes() is True
+    assert not routes_file.exists()
+    assert exim.remove_delivery_routes() is False
 
 
 # ----------------------------------------------------------------------

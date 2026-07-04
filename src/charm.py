@@ -33,6 +33,7 @@ DKIM_PEER_KEY = "dkim-secrets"
 
 _DOMAIN_RE = re.compile(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$")
 _SMARTHOST_RE = re.compile(r"^[A-Za-z0-9.\-\[\]]+(::\d+)?$")
+_ROUTE_HOSTS_RE = re.compile(r"^[A-Za-z0-9.\-\[\]: ]+$")
 _SIZE_RE = re.compile(r"^\d+[KMG]?$")
 _SELECTOR_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 
@@ -69,6 +70,10 @@ class EximCharm(ops.CharmBase):
         framework.observe(self.on.leader_elected, self._on_reconcile)
         framework.observe(self.on[PEER_RELATION].relation_changed, self._on_reconcile)
         framework.observe(self.on["smtp"].relation_joined, self._on_reconcile)
+        for endpoint in ("spam_filter", "antivirus", "quarantine_sink"):
+            framework.observe(self.on[endpoint].relation_changed, self._on_reconcile)
+            framework.observe(self.on[endpoint].relation_departed, self._on_reconcile)
+            framework.observe(self.on[endpoint].relation_broken, self._on_reconcile)
         framework.observe(self.certificates.on.certificate_available, self._on_reconcile)
         framework.observe(self.on.stop, self._on_stop)
         framework.observe(self.on.collect_unit_status, self._on_collect_status)
@@ -168,6 +173,17 @@ class EximCharm(ops.CharmBase):
         if spf_mode not in ("off", "log", "reject"):
             raise InvalidConfigError(f"invalid spf-mode {spf_mode!r} (off, log, or reject)")
 
+        tag_threshold = float(cfg["spam-tag-threshold"])  # type: ignore[arg-type]
+        reject_threshold = float(cfg["spam-reject-threshold"])  # type: ignore[arg-type]
+        if tag_threshold > reject_threshold:
+            raise InvalidConfigError(
+                f"spam-tag-threshold ({tag_threshold}) must not exceed "
+                f"spam-reject-threshold ({reject_threshold})"
+            )
+        spam_action = str(cfg["spam-action"]).strip().lower()
+        if spam_action not in ("reject", "quarantine"):
+            raise InvalidConfigError(f"invalid spam-action {spam_action!r} (reject or quarantine)")
+
         daemon_ports = [25]
         if cfg["enable-submission-port"]:
             daemon_ports.append(587)
@@ -198,6 +214,12 @@ class EximCharm(ops.CharmBase):
             "tls_cert_path": str(exim.TLS_CERT),
             "tls_key_path": str(exim.TLS_KEY),
             "queue_run_interval": interval,
+            "spam_action": spam_action,
+            # Exim's $spam_score_int is the score multiplied by ten.
+            "spam_tag_threshold_int": round(tag_threshold * 10),
+            "spam_reject_threshold_int": round(reject_threshold * 10),
+            "scan_authenticated": bool(cfg["scan-authenticated"]),
+            "delivery_routes_file": str(exim.DELIVERY_ROUTES_FILE),
         }
 
     def _smarthost_credentials(self, context: dict) -> tuple[str, str] | None:
@@ -246,6 +268,86 @@ class EximCharm(ops.CharmBase):
         except exim.EximError as e:
             raise InvalidConfigError(f"submission-credentials: {e}") from None
 
+    def _parse_route_lines(self, text: str, source: str, routes: dict[str, str]) -> None:
+        """Parse 'domain host-list' lines into routes, validating as we go."""
+        for lineno, line in enumerate(text.splitlines(), 1):
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            domain, _, hosts = line.partition(" ")
+            domain, hosts = domain.lower(), hosts.strip()
+            if not _DOMAIN_RE.match(domain) or not hosts or not _ROUTE_HOSTS_RE.match(hosts):
+                raise InvalidConfigError(
+                    f"invalid {source} line {lineno}: {line!r} (use 'domain host')"
+                )
+            routes[domain] = hosts
+
+    def _delivery_routes(self) -> dict[str, str]:
+        """Return {domain: host-list} from config and the optional secret.
+
+        Secret entries override config entries for the same domain.
+        """
+        routes: dict[str, str] = {}
+        self._parse_route_lines(str(self.config["delivery-routes"]), "delivery-routes", routes)
+        secret_id = self.config.get("delivery-routes-secret")
+        if secret_id:
+            try:
+                secret = self.model.get_secret(id=str(secret_id))
+                content = secret.get_content(refresh=True)
+            except (ops.SecretNotFoundError, ops.ModelError) as e:
+                raise InvalidConfigError(
+                    "cannot read delivery-routes-secret (has it been granted? "
+                    f"'juju grant-secret <name> {self.app.name}'): {e}"
+                ) from None
+            routes_text = content.get("routes")
+            if not routes_text:
+                raise InvalidConfigError("delivery-routes-secret must have a 'routes' key")
+            self._parse_route_lines(routes_text, "delivery-routes-secret", routes)
+        return routes
+
+    def _relation_context(self, spam_action: str) -> dict:
+        """Assemble template context from the content-filtering relations."""
+        servers = []
+        for relation in self.model.relations["spam-filter"]:
+            variant = "rspamd"
+            if relation.app is not None:
+                variant = relation.data[relation.app].get("variant", "") or "rspamd"
+            for unit in relation.units:
+                data = relation.data[unit]
+                address, port = data.get("address", ""), data.get("port", "")
+                if address and port:
+                    servers.append(f"{address} {port} variant={variant}")
+        servers.sort()
+
+        av_socket = ""
+        for relation in self.model.relations["antivirus"]:
+            for unit in relation.units:
+                av_socket = relation.data[unit].get("socket", "") or av_socket
+
+        quarantine_host = quarantine_port = ""
+        quarantine_protocol = "smtp"
+        relation = self.model.get_relation("quarantine-sink")
+        if relation is None:
+            if spam_action == "quarantine":
+                raise InvalidConfigError(
+                    "spam-action=quarantine requires the quarantine-sink relation"
+                )
+        elif relation.app is not None:
+            data = relation.data[relation.app]
+            quarantine_host = data.get("host", "")
+            quarantine_port = data.get("port", "")
+            quarantine_protocol = data.get("protocol", "") or "smtp"
+
+        return {
+            "spam_filter_servers": servers,
+            "av_socket": av_socket,
+            "quarantine_host": quarantine_host,
+            "quarantine_port": quarantine_port,
+            "quarantine_protocol": quarantine_protocol,
+            "quarantine_enabled": bool(quarantine_host and quarantine_port)
+            and spam_action == "quarantine",
+        }
+
     # ----------------------------------------------------------------
     # Reconciliation
     # ----------------------------------------------------------------
@@ -268,13 +370,21 @@ class EximCharm(ops.CharmBase):
             return  # not installed yet; the install hook will run us again
         try:
             context = self._parse_config()
+            context.update(self._relation_context(context["spam_action"]))
             credentials = self._smarthost_credentials(context)
             submission_users = self._submission_users()
+            routes = self._delivery_routes()
         except InvalidConfigError as e:
             logger.warning("invalid configuration: %s", e)
             return  # collect-status reports the details
 
         changed = False
+
+        context["delivery_routes"] = bool(routes)
+        if routes:
+            changed |= exim.write_delivery_routes(routes)
+        else:
+            changed |= exim.remove_delivery_routes()
 
         if credentials:
             exim.write_smarthost_auth(*credentials)
@@ -364,10 +474,12 @@ class EximCharm(ops.CharmBase):
             return
         try:
             context = self._parse_config()
+            context.update(self._relation_context(context["spam_action"]))
             credentials = self._smarthost_credentials(context)
             # Validate the same config _reconcile would deploy.
             context["smarthost_auth"] = credentials is not None
             context["submission_auth"] = self._submission_users() is not None
+            context["delivery_routes"] = bool(self._delivery_routes())
         except InvalidConfigError as e:
             event.add_status(ops.BlockedStatus(str(e)))
             return
@@ -379,7 +491,17 @@ class EximCharm(ops.CharmBase):
         if not exim.is_running():
             event.add_status(ops.BlockedStatus("exim4 service is not running"))
             return
+        event.add_status(ops.ActiveStatus("; ".join(self._status_notes(context))))
+
+    def _status_notes(self, context: dict) -> list[str]:
+        """Build the informational notes shown in an active status."""
         notes = []
+        if self.model.relations["spam-filter"] and not context["spam_filter_servers"]:
+            notes.append("waiting for spam-filter relation data (mail is not being scanned)")
+        if self.model.relations["antivirus"] and not context["av_socket"]:
+            notes.append("waiting for antivirus relation data (mail is not being scanned)")
+        if context["spam_action"] == "quarantine" and not context["quarantine_enabled"]:
+            notes.append("waiting for quarantine-sink data (rejecting spam in the meantime)")
         missing = set(context["dkim_domains"]) - set(exim.dkim_domains_with_keys())
         if missing:
             notes.append(f"no DKIM key for {', '.join(sorted(missing))} (run generate-dkim-key)")
@@ -389,7 +511,7 @@ class EximCharm(ops.CharmBase):
             notes.insert(0, f"queue: {exim.queue_length()}")
         except exim.EximError:
             pass
-        event.add_status(ops.ActiveStatus("; ".join(notes)))
+        return notes
 
     # ----------------------------------------------------------------
     # Actions

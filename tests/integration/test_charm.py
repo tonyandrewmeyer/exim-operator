@@ -255,3 +255,27 @@ def test_submission_auth(juju: jubilant.Juju, unit_ip: str):
         code, message = smtp.docmd("RCPT", "TO:<someone@relay-target.example.com>")
         assert code == 250, f"authenticated relay refused: {code} {message}"
         smtp.rset()
+
+
+def test_delivery_routes_routing(juju: jubilant.Juju):
+    """delivery-routes sends a relay domain to its configured host.
+
+    Routing is inspected with test-routing (exim -bt) so no mail needs
+    to flow; the route target is an IP literal so no DNS is involved.
+    """
+    juju.config(
+        APP,
+        {
+            "relay-domains": "routed.example",
+            "delivery-routes": "routed.example 192.0.2.25",
+        },
+    )
+    _wait_active(juju)
+    try:
+        task = juju.run(f"{APP}/0", "test-routing", {"address": "user@routed.example"})
+        output = task.results["output"]
+        assert "192.0.2.25" in output
+        assert "delivery_routes" in output
+    finally:
+        juju.config(APP, {"relay-domains": "", "delivery-routes": ""})
+        _wait_active(juju)

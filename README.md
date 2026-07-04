@@ -174,6 +174,54 @@ for testing) to get a proper certificate instead:
 juju integrate exim:certificates lego
 ```
 
+### Content filtering (spam and malware)
+
+Relate a spam filter (rspamd) and/or antivirus (clamav subordinate) to
+turn the MX into a filtering gateway:
+
+```shell
+juju deploy rspamd
+juju integrate exim:spam-filter rspamd
+juju deploy clamav
+juju integrate exim:antivirus clamav
+```
+
+Every scanned message gets `X-Spam-Score`/`X-Spam-Report` headers; at
+`spam-tag-threshold` it also gets `X-Spam-Flag: YES`, and at
+`spam-reject-threshold` it is refused during the SMTP transaction (no
+backscatter). Malware is always rejected outright. Mail from
+`relay-nets` hosts and authenticated clients is not scanned unless
+`scan-authenticated=true` — set that on an outbound relay, where
+scanning submissions protects your IP reputation.
+
+To divert over-threshold mail into a quarantine instead of rejecting
+it, relate a quarantine store and opt in:
+
+```shell
+juju deploy mail-quarantine
+juju integrate exim:quarantine-sink mail-quarantine
+juju config exim spam-action=quarantine
+```
+
+Quarantined messages keep their original envelope recipient in an
+`X-Quarantine-Rcpt` header; the quarantine's `release` action re-injects
+them, and releases (recognised by source address) are not re-scanned.
+
+### Gateway routing to destination servers
+
+When acting as a filtering MX for domains whose real mail servers are
+elsewhere, use `delivery-routes` to forward clean mail per domain
+(instead of the default MX-record routing for `relay-domains`):
+
+```shell
+juju config exim relay-domains="customer1.com,customer2.org"
+juju config exim delivery-routes="customer1.com mail.customer1.internal
+customer2.org 10.20.0.5::2525"
+```
+
+For large or sensitive tables, put the same format in a Juju secret's
+`routes` key and set `delivery-routes-secret`.
+
 ### Observability
 
 Ship metrics, logs, dashboards and alert rules to the

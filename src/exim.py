@@ -49,6 +49,7 @@ TLS_KEY = TLS_DIR / "server.key"
 DKIM_DIR = CONFIG_DIR / "dkim"
 SMARTHOST_AUTH_FILE = CONFIG_DIR / "smarthost.auth"
 SUBMISSION_PASSWD_FILE = CONFIG_DIR / "submission.passwd"
+DELIVERY_ROUTES_FILE = CONFIG_DIR / "delivery.routes"
 LOG_DIR = pathlib.Path("/var/log/exim4")
 MAINLOG = LOG_DIR / "mainlog"
 PANICLOG = LOG_DIR / "paniclog"
@@ -276,6 +277,29 @@ def write_submission_users(users: list[tuple[str, str]]) -> None:
 def remove_submission_users() -> None:
     """Remove stored submission AUTH credentials."""
     SUBMISSION_PASSWD_FILE.unlink(missing_ok=True)
+
+
+def write_delivery_routes(routes: dict[str, str]) -> bool:
+    """Write the per-domain routing table (lsearch format); True if changed.
+
+    The keys are domains and the values Exim host lists, consumed by
+    the delivery_routes router's lsearch lookup.
+    """
+    content = "# Managed by the exim Juju charm - do not edit.\n"
+    content += "".join(f"{domain}: {hosts}\n" for domain, hosts in sorted(routes.items()))
+    if DELIVERY_ROUTES_FILE.exists() and DELIVERY_ROUTES_FILE.read_text() == content:
+        return False
+    DELIVERY_ROUTES_FILE.write_text(content)
+    DELIVERY_ROUTES_FILE.chmod(0o644)
+    return True
+
+
+def remove_delivery_routes() -> bool:
+    """Remove the per-domain routing table; True if it existed."""
+    if not DELIVERY_ROUTES_FILE.exists():
+        return False
+    DELIVERY_ROUTES_FILE.unlink()
+    return True
 
 
 # --------------------------------------------------------------------

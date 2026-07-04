@@ -79,6 +79,17 @@ requires:
     interface: tls-certificates
     limit: 1
     optional: true
+  spam-filter:
+    interface: spam-filter
+    optional: true
+  antivirus:
+    interface: antivirus
+    scope: container
+    optional: true
+  quarantine-sink:
+    interface: quarantine-sink
+    limit: 1
+    optional: true
 
 storage:
   spool:
@@ -219,6 +230,64 @@ config:
         Comma-separated list of sender domains whose outgoing mail is
         DKIM-signed. Keys are created with the generate-dkim-key
         action; domains listed here without a key are not signed.
+    spam-tag-threshold:
+      type: float
+      default: 5.0
+      description: >
+        Spam score (from the spam-filter relation) at or above which
+        messages are tagged with "X-Spam-Flag: YES" in addition to the
+        X-Spam-Score/X-Spam-Report headers every scanned message gets.
+        Only meaningful when a spam filter (e.g. rspamd) is related.
+        Must not exceed spam-reject-threshold.
+    spam-reject-threshold:
+      type: float
+      default: 15.0
+      description: >
+        Spam score at or above which messages are refused at SMTP time
+        (or diverted to the quarantine, see spam-action). Rejection
+        happens during the SMTP transaction, so the sending server
+        owns the problem and no backscatter is generated. Only
+        meaningful when a spam filter is related.
+    spam-action:
+      type: string
+      default: reject
+      description: >
+        What to do with mail scoring at or above
+        spam-reject-threshold. "reject": refuse it at SMTP time (the
+        RFC-clean default — the sender learns immediately and nothing
+        is stored). "quarantine": accept it and divert the whole
+        message to the related quarantine application (requires the
+        quarantine-sink relation) for operator inspection and release.
+    scan-authenticated:
+      type: boolean
+      default: false
+      description: >
+        Also apply content scanning (spam-filter and antivirus
+        relations) to mail from relay-nets hosts and authenticated
+        clients. Off by default, which is right for an inbound MX
+        (your own machines are trusted); set to true on an outbound
+        relay, where scanning customer submissions before they reach
+        the internet protects your IP reputation.
+    delivery-routes:
+      type: string
+      default: ""
+      description: >
+        Per-domain destination routing for relay-domains: one
+        "domain host" entry per line (the host part may be a
+        colon-separated Exim host list, and "host::port" selects a
+        non-default port). Mail for a listed domain is delivered to
+        that host instead of the domain's public MX — this is how a
+        filtering MX forwards clean mail to each customer's real mail
+        server. Domains without an entry fall back to MX routing.
+    delivery-routes-secret:
+      type: secret
+      description: >
+        ID of a Juju user secret holding a "routes" key with the same
+        "domain host" per-line format as delivery-routes, for tables
+        too large or sensitive for charm config. Entries here override
+        delivery-routes on conflict. Create and grant it with: juju
+        add-secret routes routes="example.com mail.example.internal";
+        juju grant-secret routes exim.
 
 actions:
   queue-summary:

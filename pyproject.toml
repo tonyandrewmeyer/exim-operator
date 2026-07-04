@@ -79,7 +79,9 @@ extend-exclude = ["__pycache__", "*.egg_info"]
 max-complexity = 10
 
 [tool.codespell]
-skip = "build,lib,venv,icon.svg,.tox,.git,.mypy_cache,.ruff_cache,.coverage"
+# docs/transcripts holds verbatim development-session transcripts; typos
+# in them are part of the record.
+skip = "build,lib,venv,icon.svg,.tox,.git,.mypy_cache,.ruff_cache,.coverage,transcripts"
 
 [tool.pyright]
 include = ["src", "tests"]

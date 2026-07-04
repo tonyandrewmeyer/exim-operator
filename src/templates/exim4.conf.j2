@@ -31,6 +31,18 @@ hostlist relay_from_hosts = <; ::1 ; 127.0.0.0/8{% for net in relay_nets %} ; {{
 acl_smtp_rcpt = acl_check_rcpt
 acl_smtp_data = acl_check_data
 acl_smtp_dkim = acl_check_dkim
+{% if spam_filter_servers %}
+
+# Spam scoring via rspamd (spam-filter relation). Exim treats this as
+# a spamd-protocol server list and fails over between entries, so
+# adding rspamd units adds scanning capacity.
+spamd_address = {{ spam_filter_servers | join(' : ') }}
+{% endif %}
+{% if av_socket %}
+
+# Malware scanning via clamd on this machine (antivirus relation).
+av_scanner = clamd:{{ av_socket }}
+{% endif %}
 
 # Never offer AUTH on unencrypted connections: PLAIN/LOGIN carry the
 # password in the clear.
@@ -250,6 +262,84 @@ acl_check_data:
   deny    !verify       = header_syntax
           message       = header syntax
           log_message   = header syntax ($acl_verify_message)
+{% if av_socket or spam_filter_servers %}
+
+  # Decide whether content scanning applies to this message.
+{% if scan_authenticated %}
+  # scan-authenticated is on (outbound-relay mode): mail from our own
+  # relay clients and authenticated submitters is scanned too — spam
+  # sent through us is what destroys shared IP reputation.
+{% endif %}
+  warn    set acl_m_scan = yes
+{% if not scan_authenticated %}
+
+  # Mail from our own relay clients and authenticated submitters is
+  # trusted (charm config: scan-authenticated to change this).
+  warn    hosts         = +relay_from_hosts
+          set acl_m_scan = no
+
+  warn    authenticated = *
+          set acl_m_scan = no
+{% endif %}
+{% if quarantine_host %}
+
+  # Mail re-injected by the quarantine host is an operator-approved
+  # release: never scan it again, or it would be re-quarantined.
+  warn    hosts         = {{ quarantine_host }}
+          set acl_m_scan = no
+{% endif %}
+{% endif %}
+{% if av_socket %}
+
+  # Reject malware outright (antivirus relation). No defer_ok: if
+  # clamd is down the message is deferred with a 4xx — unscanned mail
+  # is never delivered.
+  deny    condition     = ${if eq{$acl_m_scan}{yes}}
+          malware       = *
+          message       = Malware detected: $malware_name
+{% endif %}
+{% if spam_filter_servers %}
+
+  # Spam scoring (spam-filter relation). ":true" scans every message
+  # regardless of rspamd's own action thresholds; defer_ok means a
+  # filter outage degrades to delivering unscanned mail rather than
+  # stopping the MX. Every scanned message gets score headers.
+  warn    condition     = ${if eq{$acl_m_scan}{yes}}
+          spam          = Debian-exim:true/defer_ok
+          add_header    = X-Spam-Score: $spam_score
+          add_header    = X-Spam-Report: $spam_report
+          set acl_m_spam_score = $spam_score
+
+  # At or over the tag threshold (charm config: spam-tag-threshold):
+  # flag the message so downstream mailboxes can file it. The score
+  # comparison uses Exim's integer score (score x 10).
+  warn    condition     = ${if eq{$acl_m_scan}{yes}}
+          condition     = ${if def:spam_score_int}
+          condition     = ${if >={$spam_score_int}{{ '{' }}{{ spam_tag_threshold_int }}{{ '}' }}}
+          add_header    = X-Spam-Flag: YES
+{% if quarantine_enabled %}
+
+  # At or over the reject threshold (charm config:
+  # spam-reject-threshold, spam-action=quarantine): accept the message
+  # but mark it for diversion — the quarantine router (first in the
+  # router chain) sends marked messages to the quarantine store
+  # instead of the real destination.
+  warn    condition     = ${if eq{$acl_m_scan}{yes}}
+          condition     = ${if def:spam_score_int}
+          condition     = ${if >={$spam_score_int}{{ '{' }}{{ spam_reject_threshold_int }}{{ '}' }}}
+          set acl_m_quarantine = yes
+          logwrite      = quarantined [$sender_host_address]: score $spam_score F=<$sender_address>
+{% else %}
+
+  # At or over the reject threshold (charm config:
+  # spam-reject-threshold): refuse during the SMTP transaction — the
+  # sending server owns the problem and we never generate backscatter.
+  deny    condition     = ${if eq{$acl_m_scan}{yes}}
+          condition     = ${if def:spam_score_int}
+          condition     = ${if >={$spam_score_int}{{ '{' }}{{ spam_reject_threshold_int }}{{ '}' }}}
+          message       = Rejected as spam (score $spam_score)
+{% endif %}
+{% endif %}
 
   # Record authentication results (RFC 8601) for downstream filters
   # and clients. Full DMARC evaluation is not available in Ubuntu's
@@ -271,6 +361,19 @@ acl_check_data:
 ######################################################################
 
 begin routers
+{% if quarantine_enabled %}
+
+# Divert messages the DATA ACL marked as quarantine-bound
+# (quarantine-sink relation). First router so it wins over all other
+# routing; ordinary mail has $acl_m_quarantine unset and falls through.
+quarantine:
+  driver = manualroute
+  condition = ${if eq{$acl_m_quarantine}{yes}}
+  route_list = * {{ quarantine_host }}
+  transport = quarantine_delivery
+  host_find_failed = defer
+  no_more
+{% endif %}
 {% if smarthost %}
 
 # All non-local mail goes to the configured smarthost (charm config:
@@ -285,6 +388,20 @@ smarthost:
   no_more
 {% endif %}
 
+{% if delivery_routes %}
+# Per-domain destination routing (charm config: delivery-routes):
+# deliver mail for listed relay domains to each customer's real mail
+# server instead of the domain's public MX. Unlisted domains decline
+# here (empty lookup) and fall through to MX routing below.
+delivery_routes:
+  driver = manualroute
+  domains = ! +local_domains : +relay_to_domains
+  route_data = ${lookup{$domain}lsearch{{ '{' }}{{ delivery_routes_file }}}}
+  transport = remote_smtp
+  host_find_failed = defer
+  same_domain_copy_routing = yes
+
+{% endif %}
 # Route domains we relay for by their MX records.
 dnslookup_relay_to_domains:
   driver = dnslookup
@@ -376,6 +493,22 @@ remote_smtp_smarthost:
   dkim_canon = relaxed
 {% endif %}
 
+{% if quarantine_enabled %}
+# Delivery into the quarantine store (quarantine-sink relation). One
+# recipient per copy (max_rcpt) so the original envelope recipient
+# survives in a header for the release workflow; the score header
+# records why the message was held. The \n in headers_add separates
+# the two added headers (it is a newline-separated list option).
+quarantine_delivery:
+  driver = smtp
+{% if quarantine_protocol == 'lmtp' %}
+  protocol = lmtp
+{% endif %}
+  port = {{ quarantine_port }}
+  max_rcpt = 1
+  headers_add = "X-Quarantine-Rcpt: $local_part@$domain\nX-Quarantine-Score: $acl_m_spam_score"
+
+{% endif %}
 # Traditional BSD mailbox delivery for local users.
 local_delivery:
   driver = appendfile

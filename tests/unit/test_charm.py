@@ -71,6 +71,8 @@ def mocks(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         remove_smarthost_auth=MagicMock(),
         write_submission_users=MagicMock(),
         remove_submission_users=MagicMock(),
+        write_delivery_routes=MagicMock(return_value=False),
+        remove_delivery_routes=MagicMock(return_value=False),
         ensure_self_signed_tls=MagicMock(return_value=False),
         write_tls=MagicMock(return_value=False),
         queue_length=MagicMock(return_value=0),
@@ -863,3 +865,246 @@ def test_generate_dkim_key_force_with_dangling_old_secret(mocks):
 
     assert ctx.action_results is not None
     assert ctx.action_results["domain"] == "example.com"
+
+
+# ----------------------------------------------------------------------
+# spam-filter / antivirus / quarantine-sink relations
+# ----------------------------------------------------------------------
+
+
+def test_spam_filter_relation_renders_servers(mocks):
+    relation = testing.Relation(
+        endpoint="spam-filter",
+        remote_app_name="rspamd",
+        remote_app_data={"variant": "rspamd"},
+        remote_units_data={
+            0: {"address": "10.0.0.2", "port": "11333"},
+            1: {"address": "10.0.0.1", "port": "11333"},
+        },
+    )
+    ctx = testing.Context(EximCharm)
+    state = testing.State(config=base_config(), relations={relation})
+
+    state_out = ctx.run(ctx.on.relation_changed(relation), state)
+
+    context = mocks.render_config.call_args_list[0].args[0]
+    assert context["spam_filter_servers"] == [
+        "10.0.0.1 11333 variant=rspamd",
+        "10.0.0.2 11333 variant=rspamd",
+    ]
+    assert isinstance(state_out.unit_status, testing.ActiveStatus)
+    assert "waiting for spam-filter" not in state_out.unit_status.message
+
+
+def test_spam_filter_relation_without_data_reports_waiting(mocks):
+    relation = testing.Relation(endpoint="spam-filter", remote_app_name="rspamd")
+    ctx = testing.Context(EximCharm)
+    state = testing.State(config=base_config(), relations={relation})
+
+    state_out = ctx.run(ctx.on.relation_changed(relation), state)
+
+    context = mocks.render_config.call_args_list[0].args[0]
+    assert context["spam_filter_servers"] == []
+    assert isinstance(state_out.unit_status, testing.ActiveStatus)
+    assert "waiting for spam-filter relation data" in state_out.unit_status.message
+
+
+def test_antivirus_relation_renders_socket(mocks):
+    relation = testing.SubordinateRelation(
+        endpoint="antivirus",
+        remote_app_name="clamav",
+        remote_unit_data={"socket": "/var/run/clamav/clamd.ctl"},
+    )
+    ctx = testing.Context(EximCharm)
+    state = testing.State(config=base_config(), relations={relation})
+
+    state_out = ctx.run(ctx.on.relation_changed(relation), state)
+
+    context = mocks.render_config.call_args_list[0].args[0]
+    assert context["av_socket"] == "/var/run/clamav/clamd.ctl"
+    assert isinstance(state_out.unit_status, testing.ActiveStatus)
+    assert "waiting for antivirus" not in state_out.unit_status.message
+
+
+def test_antivirus_relation_without_data_reports_waiting(mocks):
+    relation = testing.SubordinateRelation(endpoint="antivirus", remote_app_name="clamav")
+    ctx = testing.Context(EximCharm)
+    state = testing.State(config=base_config(), relations={relation})
+
+    state_out = ctx.run(ctx.on.relation_changed(relation), state)
+
+    assert isinstance(state_out.unit_status, testing.ActiveStatus)
+    assert "waiting for antivirus relation data" in state_out.unit_status.message
+
+
+def test_quarantine_relation_enables_diversion(mocks):
+    relation = testing.Relation(
+        endpoint="quarantine-sink",
+        remote_app_name="quarantine",
+        remote_app_data={"host": "10.0.0.9", "port": "2525", "protocol": "lmtp"},
+    )
+    ctx = testing.Context(EximCharm)
+    state = testing.State(
+        config=base_config(**{"spam-action": "quarantine"}), relations={relation}
+    )
+
+    state_out = ctx.run(ctx.on.relation_changed(relation), state)
+
+    context = mocks.render_config.call_args_list[0].args[0]
+    assert context["quarantine_enabled"] is True
+    assert context["quarantine_host"] == "10.0.0.9"
+    assert context["quarantine_port"] == "2525"
+    assert context["quarantine_protocol"] == "lmtp"
+    assert isinstance(state_out.unit_status, testing.ActiveStatus)
+
+
+def test_quarantine_relation_with_reject_action_disables_diversion(mocks):
+    relation = testing.Relation(
+        endpoint="quarantine-sink",
+        remote_app_name="quarantine",
+        remote_app_data={"host": "10.0.0.9", "port": "2525", "protocol": "lmtp"},
+    )
+    ctx = testing.Context(EximCharm)
+    state = testing.State(config=base_config(), relations={relation})
+
+    ctx.run(ctx.on.relation_changed(relation), state)
+
+    context = mocks.render_config.call_args_list[0].args[0]
+    assert context["quarantine_enabled"] is False
+    # The host is still known, so releases are exempt from scanning.
+    assert context["quarantine_host"] == "10.0.0.9"
+
+
+def test_quarantine_action_without_relation_is_blocked(mocks):
+    ctx = testing.Context(EximCharm)
+    state = testing.State(config=base_config(**{"spam-action": "quarantine"}))
+
+    state_out = ctx.run(ctx.on.config_changed(), state)
+
+    assert isinstance(state_out.unit_status, testing.BlockedStatus)
+    assert "quarantine-sink" in state_out.unit_status.message
+
+
+def test_quarantine_action_with_empty_relation_reports_waiting(mocks):
+    relation = testing.Relation(endpoint="quarantine-sink", remote_app_name="quarantine")
+    ctx = testing.Context(EximCharm)
+    state = testing.State(
+        config=base_config(**{"spam-action": "quarantine"}), relations={relation}
+    )
+
+    state_out = ctx.run(ctx.on.relation_changed(relation), state)
+
+    context = mocks.render_config.call_args_list[0].args[0]
+    assert context["quarantine_enabled"] is False
+    assert isinstance(state_out.unit_status, testing.ActiveStatus)
+    assert "waiting for quarantine-sink data" in state_out.unit_status.message
+
+
+def test_invalid_spam_action_is_blocked(mocks):
+    ctx = testing.Context(EximCharm)
+    state = testing.State(config=base_config(**{"spam-action": "bounce"}))
+
+    state_out = ctx.run(ctx.on.config_changed(), state)
+
+    assert isinstance(state_out.unit_status, testing.BlockedStatus)
+    assert "spam-action" in state_out.unit_status.message
+
+
+def test_tag_threshold_above_reject_threshold_is_blocked(mocks):
+    ctx = testing.Context(EximCharm)
+    state = testing.State(
+        config=base_config(**{"spam-tag-threshold": 20.0, "spam-reject-threshold": 10.0})
+    )
+
+    state_out = ctx.run(ctx.on.config_changed(), state)
+
+    assert isinstance(state_out.unit_status, testing.BlockedStatus)
+    assert "spam-tag-threshold" in state_out.unit_status.message
+
+
+def test_spam_thresholds_rendered_as_integer_scores(mocks):
+    ctx = testing.Context(EximCharm)
+    state = testing.State(
+        config=base_config(**{"spam-tag-threshold": 4.5, "spam-reject-threshold": 12.0})
+    )
+
+    ctx.run(ctx.on.config_changed(), state)
+
+    context = mocks.render_config.call_args_list[0].args[0]
+    assert context["spam_tag_threshold_int"] == 45
+    assert context["spam_reject_threshold_int"] == 120
+
+
+# ----------------------------------------------------------------------
+# delivery-routes
+# ----------------------------------------------------------------------
+
+
+def test_delivery_routes_written_and_rendered(mocks):
+    ctx = testing.Context(EximCharm)
+    routes = "example.com mx.example.internal\nfoo.org 10.1.2.3::2525\n# comment\n"
+    state = testing.State(config=base_config(**{"delivery-routes": routes}))
+
+    ctx.run(ctx.on.config_changed(), state)
+
+    mocks.write_delivery_routes.assert_called_once_with(
+        {"example.com": "mx.example.internal", "foo.org": "10.1.2.3::2525"}
+    )
+    context = mocks.render_config.call_args_list[0].args[0]
+    assert context["delivery_routes"] is True
+
+
+def test_no_delivery_routes_removes_table(mocks):
+    ctx = testing.Context(EximCharm)
+
+    ctx.run(ctx.on.config_changed(), testing.State(config=base_config()))
+
+    mocks.remove_delivery_routes.assert_called()
+    context = mocks.render_config.call_args_list[0].args[0]
+    assert context["delivery_routes"] is False
+
+
+def test_invalid_delivery_routes_line_is_blocked(mocks):
+    ctx = testing.Context(EximCharm)
+    state = testing.State(config=base_config(**{"delivery-routes": "not-a-domain-line"}))
+
+    state_out = ctx.run(ctx.on.config_changed(), state)
+
+    assert isinstance(state_out.unit_status, testing.BlockedStatus)
+    assert "delivery-routes" in state_out.unit_status.message
+
+
+def test_delivery_routes_secret_overrides_config(mocks):
+    secret = testing.Secret(
+        tracked_content={"routes": "example.com mx.secret.internal\nbar.net mx.bar.internal"}
+    )
+    ctx = testing.Context(EximCharm)
+    state = testing.State(
+        config=base_config(
+            **{
+                "delivery-routes": "example.com mx.config.internal",
+                "delivery-routes-secret": secret.id,
+            }
+        ),
+        secrets={secret},
+    )
+
+    ctx.run(ctx.on.config_changed(), state)
+
+    mocks.write_delivery_routes.assert_called_once_with(
+        {"example.com": "mx.secret.internal", "bar.net": "mx.bar.internal"}
+    )
+
+
+def test_delivery_routes_secret_missing_key_is_blocked(mocks):
+    secret = testing.Secret(tracked_content={"wrong": "x"})
+    ctx = testing.Context(EximCharm)
+    state = testing.State(
+        config=base_config(**{"delivery-routes-secret": secret.id}),
+        secrets={secret},
+    )
+
+    state_out = ctx.run(ctx.on.config_changed(), state)
+
+    assert isinstance(state_out.unit_status, testing.BlockedStatus)
+    assert "routes" in state_out.unit_status.message
