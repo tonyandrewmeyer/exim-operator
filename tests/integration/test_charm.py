@@ -131,26 +131,37 @@ def test_paniclog_is_empty(juju: jubilant.Juju):
 
 
 def test_queue_lifecycle_actions(juju: jubilant.Juju):
-    """Queue a real undeliverable message, then inspect/freeze/thaw/remove it."""
-    # -odq queues the message without attempting immediate delivery.
+    """Create a really-frozen message, then inspect/thaw/freeze/remove it."""
+    # Mail from the null sender to an unknown local user: the delivery
+    # attempt fails and the bounce cannot go to <>, so Exim freezes the
+    # message immediately. Deterministic, unlike a deferring remote.
     juju.ssh(
         f"{APP}/0",
-        "echo 'queue test' | sudo exim4 -odq -f postmaster@test.example "
-        "someone@undeliverable-integration-test.invalid",
+        "echo 'queue test' | sudo exim4 -f '' nosuchuser-integration-test@test.example || true",
     )
-    summary = juju.run(f"{APP}/0", "queue-summary").results["output"]
-    assert "undeliverable-integration-test.invalid" in summary
 
-    listing = juju.run(f"{APP}/0", "queue-list").results["output"]
-    match = re.search(r"\b([A-Za-z0-9]{6,10}-[A-Za-z0-9]{6,11}-[A-Za-z0-9]{2,4})\b", listing)
-    assert match, f"no message ID found in queue listing:\n{listing}"
-    msgid = match.group(1)
+    msgid = None
+    deadline = time.time() + 60
+    while time.time() < deadline and msgid is None:
+        frozen = juju.run(f"{APP}/0", "queue-list", {"frozen-only": True}).results["output"]
+        match = re.search(r"\b([A-Za-z0-9]{6,10}-[A-Za-z0-9]{6,11}-[A-Za-z0-9]{2,4})\b", frozen)
+        if match:
+            msgid = match.group(1)
+        else:
+            time.sleep(5)
+    assert msgid, "no frozen message appeared in the queue"
+
+    summary = juju.run(f"{APP}/0", "queue-summary").results["output"]
+    assert LOCAL_DOMAIN in summary
+
+    juju.run(f"{APP}/0", "thaw-message", {"message-id": msgid})
+    frozen = juju.run(f"{APP}/0", "queue-list", {"frozen-only": True}).results["output"]
+    assert msgid not in frozen
 
     juju.run(f"{APP}/0", "freeze-message", {"message-id": msgid})
     frozen = juju.run(f"{APP}/0", "queue-list", {"frozen-only": True}).results["output"]
     assert msgid in frozen
 
-    juju.run(f"{APP}/0", "thaw-message", {"message-id": msgid})
     juju.run(f"{APP}/0", "remove-message", {"message-id": msgid})
     remaining = juju.run(f"{APP}/0", "queue-list").results["output"]
     assert msgid not in remaining
@@ -158,7 +169,9 @@ def test_queue_lifecycle_actions(juju: jubilant.Juju):
 
 def test_dkim_key_generation(juju: jubilant.Juju):
     """Generate a DKIM key and check the DNS record round-trips."""
-    task = juju.run(f"{APP}/leader", "generate-dkim-key", {"domain": LOCAL_DOMAIN})
+    # jubilant's run() can't address "<app>/leader"; unit 0 is the leader
+    # in this single-unit deployment.
+    task = juju.run(f"{APP}/0", "generate-dkim-key", {"domain": LOCAL_DOMAIN})
     assert task.results["dns-record-name"] == f"mail._domainkey.{LOCAL_DOMAIN}"
     assert task.results["dns-record-value"].startswith("v=DKIM1; k=rsa; p=")
 

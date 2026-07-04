@@ -378,7 +378,14 @@ def queue_summary() -> str:
 
 
 def queue_list(frozen_only: bool = False, older_than: str = "") -> str:
-    """List queued messages via exiqgrep."""
+    """List queued messages (exim -bp, or exiqgrep when filtering).
+
+    exiqgrep requires at least one selection criterion, so the
+    unfiltered listing comes straight from exim -bp.
+    """
+    if not frozen_only and not older_than:
+        out = _run([EXIM, "-bp"])
+        return out if out.strip() else "The queue is empty."
     args = ["/usr/sbin/exiqgrep", "-b"]
     if frozen_only:
         args.append("-z")
