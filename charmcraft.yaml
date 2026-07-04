@@ -1,24 +1,42 @@
+# Copyright 2026 Tony Meyer
+# See LICENSE file for licensing details.
+
 # This file configures Charmcraft.
 # See https://documentation.ubuntu.com/charmcraft/stable/reference/files/charmcraft-yaml-file/
 type: charm
 name: exim
-title: Charm Template
-summary: A very short one-line summary of the charm.
+title: Exim MTA
+summary: Exim mail transfer agent for incoming and outgoing mail.
 description: |
-  A single sentence that says what the charm is, concisely and memorably.
+  Exim is a mature, highly configurable message transfer agent (MTA)
+  developed at the University of Cambridge and used on a large fraction
+  of the internet's mail servers.
 
-  A paragraph of one to three short sentences, that describe what the charm does.
+  This charm deploys and operates Exim on Ubuntu machines. It handles
+  both incoming mail (MX / local delivery / inbound relay for your
+  domains) and outgoing mail (direct delivery or via an authenticated
+  smarthost), with TLS enabled out of the box.
 
-  A third paragraph that explains what need the charm meets.
+  The charm encapsulates day-2 operational knowledge: queue inspection
+  and management actions, DKIM signing with key management, TLS
+  certificate handling via the tls-certificates interface, paniclog
+  monitoring, and full observability (metrics, logs, dashboard, and
+  alert rules) through the Canonical Observability Stack.
 
-  Finally, a paragraph that describes whom the charm is useful for.
+  It is useful for anyone who needs to run real mail infrastructure —
+  an MX for one or more domains, an outbound relay for a fleet of
+  machines or applications, or both — with Juju handling the lifecycle.
 
-# Documentation:
-# https://documentation.ubuntu.com/charmcraft/stable/howto/build-guides/select-platforms/
+links:
+  contact: tony.meyer@gmail.com
+  source:
+    - https://github.com/tonymeyer/exim-operator
+  issues:
+    - https://github.com/tonymeyer/exim-operator/issues
+
 base: ubuntu@24.04
 platforms:
   amd64:
-  arm64:
 
 assumes:
   - juju >= 3.6
@@ -30,20 +48,269 @@ parts:
     build-snaps:
       - astral-uv
 
-# (Optional) Configuration options for the charm
-# This config section defines charm config options, and populates the Configure
-# tab on Charmhub.
-# More information on this section at:
-# https://documentation.ubuntu.com/charmcraft/stable/reference/files/charmcraft-yaml-file/#config
-# General configuration documentation:
-# https://documentation.ubuntu.com/juju/3.6/reference/configuration/#application-configuration
+charm-libs:
+  - lib: grafana_agent.cos_agent
+    version: "0"
+  - lib: tls_certificates_interface.tls_certificates
+    version: "4"
+  - lib: operator_libs_linux.apt
+    version: "0"
+  - lib: operator_libs_linux.systemd
+    version: "1"
+  - lib: smtp_integrator.smtp
+    version: "0"
+
+peers:
+  exim-peers:
+    interface: exim_peers
+
+provides:
+  smtp:
+    interface: smtp
+    optional: true
+  cos-agent:
+    interface: cos_agent
+    optional: true
+
+requires:
+  certificates:
+    interface: tls-certificates
+    limit: 1
+    optional: true
+
+storage:
+  spool:
+    type: filesystem
+    location: /var/spool/exim4
+    description: >
+      Mail spool (message queue and hints databases). Declared as Juju
+      storage so the queue lives on managed storage rather than the
+      root disk.
+    minimum-size: 1G
+
 config:
   options:
-    # An example config option to customise the log level of the workload
-    log-level:
-      description: |
-        Configures the log level of gunicorn.
-
-        Acceptable values are: "info", "debug", "warning", "error" and "critical"
-      default: "info"
+    primary-hostname:
       type: string
+      default: ""
+      description: >
+        The fully-qualified hostname Exim uses in HELO/EHLO, Received
+        headers and qualified addresses. Must resolve in DNS for real
+        deployments (and should match the PTR record of the unit's
+        public address). If empty, the unit's FQDN is used.
+    local-domains:
+      type: string
+      default: ""
+      description: >
+        Comma-separated list of domains this server accepts mail for
+        and delivers locally (aliases and local users). The primary
+        hostname and localhost are always included.
+    relay-domains:
+      type: string
+      default: ""
+      description: >
+        Comma-separated list of domains this server accepts mail for
+        and relays onward (secondary MX / gateway duty). Routing uses
+        the domains' MX records unless a smarthost is configured.
+    relay-nets:
+      type: string
+      default: ""
+      description: >
+        Comma-separated list of CIDR networks (e.g. "10.0.0.0/8,
+        192.168.1.0/24") allowed to relay mail through this server to
+        any destination. Localhost is always allowed. Keep this as
+        tight as possible: an over-broad value makes an open relay.
+    smarthost:
+      type: string
+      default: ""
+      description: >
+        Route all non-local outgoing mail through this host instead of
+        delivering directly via MX lookups. Format "host" or
+        "host::port" (Exim syntax, e.g. "smtp.example.com::587").
+        Leave empty for direct delivery.
+    smarthost-credentials:
+      type: secret
+      description: >
+        ID of a Juju user secret holding "username" and "password"
+        keys for authenticating to the smarthost (PLAIN/LOGIN over
+        TLS). Create and grant it with: juju add-secret smarthost
+        username=u password=p; juju grant-secret smarthost exim.
+    enable-submission-port:
+      type: boolean
+      default: false
+      description: >
+        Also listen on the message submission port (587). Submission
+        requires STARTTLS before mail can be sent. Only hosts in
+        relay-nets may relay; SMTP AUTH is not offered (use relay-nets
+        to control who may submit).
+    enable-smtps-port:
+      type: boolean
+      default: false
+      description: >
+        Also listen on the implicit-TLS SMTPS port (465).
+    message-size-limit:
+      type: string
+      default: 50M
+      description: >
+        Maximum message size Exim will accept (Exim syntax, e.g.
+        "50M", "10M", "0" for no limit).
+    smtp-accept-max:
+      type: int
+      default: 100
+      description: >
+        Maximum number of simultaneous inbound SMTP connections.
+    smtp-accept-max-per-host:
+      type: int
+      default: 20
+      description: >
+        Maximum simultaneous inbound SMTP connections from a single
+        host. Protects against a single misbehaving peer exhausting
+        smtp-accept-max.
+    queue-run-interval:
+      type: string
+      default: 15m
+      description: >
+        How often the queue runner retries deferred messages (Exim
+        time syntax). Shorter values retry sooner at the cost of more
+        load; 15m-30m is typical.
+    dnsbl-domains:
+      type: string
+      default: ""
+      description: >
+        Comma-separated list of DNS block lists (e.g.
+        "zen.spamhaus.org") checked at RCPT time for connections from
+        outside relay-nets. Listed hosts are rejected. Note that some
+        DNSBLs require a subscription for non-trivial query volumes.
+    dkim-selector:
+      type: string
+      default: mail
+      description: >
+        DKIM selector used when signing outgoing mail. The public key
+        is published in DNS at <selector>._domainkey.<domain>.
+    dkim-domains:
+      type: string
+      default: ""
+      description: >
+        Comma-separated list of sender domains whose outgoing mail is
+        DKIM-signed. Keys are created with the generate-dkim-key
+        action; domains listed here without a key are not signed.
+
+actions:
+  queue-summary:
+    description: >
+      Summarise the mail queue by domain (exiqsumm): message counts,
+      volume, oldest and newest per destination, plus totals and the
+      number of frozen messages.
+  queue-list:
+    description: List messages in the queue with their IDs, age, size and sender.
+    params:
+      frozen-only:
+        type: boolean
+        default: false
+        description: Only list frozen messages.
+      older-than:
+        type: string
+        default: ""
+        description: >
+          Only list messages older than this (e.g. "1d", "4h", "600"
+          for seconds).
+    additionalProperties: false
+  flush-queue:
+    description: >
+      Start a queue run now instead of waiting for the next scheduled
+      run. Optionally force delivery attempts for messages whose retry
+      time has not been reached, or target a single message.
+    params:
+      force:
+        type: boolean
+        default: false
+        description: >
+          Ignore retry times (exim -qff): also attempt frozen
+          messages and messages not yet due for retry.
+      message-id:
+        type: string
+        default: ""
+        description: Deliver only this message ID.
+    additionalProperties: false
+  freeze-message:
+    description: Freeze a queued message so no further delivery attempts are made.
+    params:
+      message-id:
+        type: string
+        description: The Exim message ID (as shown by queue-list).
+    required: [message-id]
+    additionalProperties: false
+  thaw-message:
+    description: Thaw (unfreeze) a frozen message so delivery attempts resume.
+    params:
+      message-id:
+        type: string
+        description: The Exim message ID (as shown by queue-list).
+    required: [message-id]
+    additionalProperties: false
+  remove-message:
+    description: >
+      Remove a message from the queue without delivering it or
+      generating a bounce. This discards mail; it cannot be undone.
+    params:
+      message-id:
+        type: string
+        description: The Exim message ID (as shown by queue-list).
+    required: [message-id]
+    additionalProperties: false
+  test-routing:
+    description: >
+      Show how Exim would route an address (exim -bt): which router
+      and transport handle it and where it would be delivered. Use
+      this to debug routing without sending mail.
+    params:
+      address:
+        type: string
+        description: The email address to test.
+    required: [address]
+    additionalProperties: false
+  check-config:
+    description: >
+      Validate the current Exim configuration (exim -bV) and report
+      the build/version information. Fails if the configuration has
+      syntax errors.
+  mail-stats:
+    description: >
+      Generate a traffic report from the current main log with
+      eximstats: volume, deliveries, top senders/recipients and
+      rejection reasons.
+  check-paniclog:
+    description: >
+      Report the contents of Exim's paniclog. A non-empty paniclog
+      means Exim hit a serious internal problem and an operator should
+      investigate.
+    params:
+      clear:
+        type: boolean
+        default: false
+        description: Truncate the paniclog after reporting it (acknowledges the entries).
+    additionalProperties: false
+  generate-dkim-key:
+    description: >
+      Generate a DKIM signing keypair for a domain and return the DNS
+      TXT record to publish. Add the domain to dkim-domains config to
+      start signing. Runs on any unit; keys are distributed to all
+      units via peer relation data.
+    params:
+      domain:
+        type: string
+        description: The sender domain to sign for.
+      bits:
+        type: integer
+        default: 2048
+        description: RSA key size (2048 is the interoperable standard).
+      force:
+        type: boolean
+        default: false
+        description: Overwrite an existing key for this domain (the old DNS record stops validating).
+    required: [domain]
+    additionalProperties: false
+  get-dkim-dns-records:
+    description: >
+      Return the DNS TXT records for all configured DKIM keys, ready
+      to paste into your DNS zone.
