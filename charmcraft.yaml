@@ -73,6 +73,13 @@ provides:
   cos-agent:
     interface: cos_agent
     optional: true
+  # The clamav subordinate attaches here (a subordinate must *require* a
+  # container-scoped endpoint, so the principal is the provider); the
+  # clamd socket path still arrives in the subordinate's unit databag.
+  antivirus:
+    interface: antivirus
+    scope: container
+    optional: true
 
 requires:
   certificates:
@@ -81,10 +88,6 @@ requires:
     optional: true
   spam-filter:
     interface: spam-filter
-    optional: true
-  antivirus:
-    interface: antivirus
-    scope: container
     optional: true
   quarantine-sink:
     interface: quarantine-sink
