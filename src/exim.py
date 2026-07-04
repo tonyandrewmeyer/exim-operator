@@ -79,6 +79,9 @@ def _run(args: list[str], check: bool = True, input_text: str | None = None) -> 
         raise EximError(f"{args[0]} failed: {e.stderr.strip() or e.stdout.strip()}") from e
     except subprocess.TimeoutExpired as e:
         raise EximError(f"{args[0]} timed out") from e
+    except FileNotFoundError as e:
+        # Exim is not installed (yet); callers treat this like any failure.
+        raise EximError(f"{args[0]} not found") from e
     return result.stdout
 
 
@@ -353,11 +356,11 @@ def parse_exim_time(value: str) -> int:
     value = value.strip()
     if value.isdigit():
         return int(value)
+    if not re.fullmatch(r"(\d+[smhdw])+", value):
+        raise EximError(f"cannot parse time value: {value!r}")
     total = 0
     for amount, unit in re.findall(r"(\d+)([smhdw])", value):
         total += int(amount) * _TIME_UNITS[unit]
-    if total == 0:
-        raise EximError(f"cannot parse time value: {value!r}")
     return total
 
 

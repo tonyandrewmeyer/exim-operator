@@ -326,7 +326,9 @@ class EximCharm(ops.CharmBase):
             return
         try:
             context = self._parse_config()
-            self._smarthost_credentials(context)
+            credentials = self._smarthost_credentials(context)
+            # Validate the same config _reconcile would deploy.
+            context["smarthost_auth"] = credentials is not None
         except InvalidConfigError as e:
             event.add_status(ops.BlockedStatus(str(e)))
             return
