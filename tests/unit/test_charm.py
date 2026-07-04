@@ -491,6 +491,7 @@ def test_generate_dkim_key_success(monkeypatch: pytest.MonkeyPatch, mocks, tmp_p
         state,
     )
 
+    assert ctx.action_results is not None
     assert ctx.action_results["domain"] == "example.com"
     assert ctx.action_results["dns-record-name"] == "mail._domainkey.example.com"
     assert ctx.action_results["dns-record-value"].startswith("v=DKIM1; k=rsa; p=")
@@ -811,4 +812,5 @@ def test_generate_dkim_key_force_with_dangling_old_secret(mocks):
         state,
     )
 
+    assert ctx.action_results is not None
     assert ctx.action_results["domain"] == "example.com"

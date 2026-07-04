@@ -12,6 +12,7 @@ import base64
 
 import pytest
 from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
 
 import exim
 
@@ -211,6 +212,8 @@ def test_dkim_dns_record(monkeypatch, tmp_path):
     public_key = serialization.load_der_public_key(der)
     # It should round-trip to the same key that was written.
     private_key = serialization.load_pem_private_key(key_pem.encode(), password=None)
+    assert isinstance(public_key, rsa.RSAPublicKey)
+    assert isinstance(private_key, rsa.RSAPrivateKey)
     assert public_key.public_numbers() == private_key.public_key().public_numbers()
 
 

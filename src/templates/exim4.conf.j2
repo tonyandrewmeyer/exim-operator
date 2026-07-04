@@ -74,9 +74,11 @@ rfc1413_query_timeout = 0s
 # Address qualification.
 qualify_domain = {{ primary_hostname }}
 
-# Allow local delivery to run as root (Debian's packaging choice, and
-# required for postmaster -> root mail to deliver out of the box).
-# In production, alias root to a monitored mailbox in /etc/aliases.
+# Root can never run deliveries: Debian's Exim is compiled with
+# FIXED_NEVER_USERS=root. Mail for root that is not redirected in
+# /etc/aliases is delivered to /var/mail/mail by the mail4root router
+# below (matching Debian packaging). Alias root to a monitored
+# mailbox in production.
 never_users =
 
 # Don't leak the caller's environment into deliveries (CVE-2016-1531
@@ -248,13 +250,27 @@ system_aliases:
   file_transport = address_file
   pipe_transport = address_pipe
 
-# Deliver to local Unix users' mailboxes.
+# Deliver to local Unix users' mailboxes. Root is excluded so its
+# mail falls through to the mail4root router below.
 localuser:
   driver = accept
   check_local_user
   domains = +local_domains
+  local_parts = ! root
   transport = local_delivery
   cannot_route_message = Unknown user
+
+# Deliver mail addressed to root (and not redirected in /etc/aliases)
+# to /var/mail/mail as user mail: Exim cannot deliver as root
+# (compiled-in FIXED_NEVER_USERS). Matches Debian packaging.
+mail4root:
+  driver = redirect
+  domains = +local_domains
+  data = /var/mail/mail
+  file_transport = address_file
+  local_parts = root
+  user = mail
+  group = mail
 
 
 ######################################################################

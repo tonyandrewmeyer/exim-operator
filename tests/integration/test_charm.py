@@ -90,12 +90,13 @@ def test_inbound_delivery_to_postmaster(juju: jubilant.Juju, unit_ip: str):
     # Delivery is asynchronous; poll the mailbox (postmaster -> root).
     deadline = time.time() + 120
     while time.time() < deadline:
-        out = juju.ssh(f"{APP}/0", "sudo grep -c 'integration test' /var/mail/root || true")
+        # postmaster -> root -> mail4root router -> /var/mail/mail (Debian convention).
+        out = juju.ssh(f"{APP}/0", "sudo grep -c 'integration test' /var/mail/mail || true")
         if out.strip() and int(out.strip()) > 0:
             return
         time.sleep(5)
     mainlog = juju.ssh(f"{APP}/0", "sudo tail -50 /var/log/exim4/mainlog")
-    pytest.fail(f"message never delivered to /var/mail/root; mainlog tail:\n{mainlog}")
+    pytest.fail(f"message never delivered to /var/mail/mail; mainlog tail:\n{mainlog}")
 
 
 def test_relay_denied_for_unknown_client(unit_ip: str):

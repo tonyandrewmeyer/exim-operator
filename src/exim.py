@@ -402,10 +402,16 @@ def flush_queue(force: bool = False, message_id: str = "") -> str:
     if message_id:
         # -M forces a delivery attempt regardless of retry times or
         # frozen state; -Mc respects them.
-        flag = "-M" if force else "-Mc"
-        return _run([EXIM, "-v", flag, _valid_msgid(message_id)], check=False)
-    # -qff also attempts frozen messages and ignores retry times.
-    return _run([EXIM, "-v", "-qff" if force else "-q"], check=False)
+        args = [EXIM, "-v", "-M" if force else "-Mc", _valid_msgid(message_id)]
+    else:
+        # -qff also attempts frozen messages and ignores retry times.
+        args = [EXIM, "-v", "-qff" if force else "-q"]
+    try:
+        result = subprocess.run(args, capture_output=True, text=True, timeout=300)
+    except subprocess.TimeoutExpired as e:
+        raise EximError(f"{args[0]} timed out") from e
+    # Exim's -v progress goes to stderr; include it in the report.
+    return result.stdout + result.stderr or "Queue run completed (no output)."
 
 
 def freeze_message(message_id: str) -> str:
