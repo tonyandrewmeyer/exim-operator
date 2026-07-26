@@ -84,7 +84,7 @@ def collect() -> str:
             "Age of the oldest message in the queue.",
             oldest,
         )
-    except Exception:  # noqa: BLE001 - never let one metric kill the scrape
+    except Exception:
         pass
     metric("exim_up", "gauge", "Whether the exim4 service is active.", _exim_up())
     metric("exim_paniclog_bytes", "gauge", "Size of the Exim paniclog.", _paniclog_bytes())
@@ -96,7 +96,7 @@ def collect() -> str:
 class Handler(BaseHTTPRequestHandler):
     """Serve /metrics."""
 
-    def do_GET(self):  # noqa: N802 - http.server API
+    def do_GET(self):
         """Handle a scrape."""
         if self.path != "/metrics":
             self.send_response(404)
@@ -109,7 +109,7 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def log_message(self, format: str, *args) -> None:  # noqa: A002 - stdlib API
+    def log_message(self, format: str, *args) -> None:
         """Silence per-request stderr noise."""
 
 

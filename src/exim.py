@@ -153,7 +153,7 @@ def render_config(context: dict) -> str:
         loader=jinja2.FileSystemLoader(_TEMPLATES),
         undefined=jinja2.StrictUndefined,
         keep_trailing_newline=True,
-        autoescape=False,  # noqa: S701 - not HTML; Exim config text
+        autoescape=False,
     )
     return env.get_template("exim4.conf.j2").render(**context)
 
