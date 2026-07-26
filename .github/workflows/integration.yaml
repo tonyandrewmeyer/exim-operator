@@ -6,6 +6,9 @@ on:
     # Run weekly, Monday 03:00 UTC.
     - cron: "0 3 * * 1"
 
+permissions:
+  contents: read
+
 jobs:
   integration:
     runs-on: ubuntu-24.04
@@ -17,10 +20,12 @@ jobs:
         charm-base: ["ubuntu@24.04", "ubuntu@26.04"]
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@v5
+        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
 
       - name: Install concierge
         run: sudo snap install --classic concierge
