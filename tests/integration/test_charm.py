@@ -195,7 +195,7 @@ def test_submission_port(juju: jubilant.Juju, unit_ip: str):
         try:
             smtp = smtplib.SMTP(unit_ip, 587, timeout=15)
             break
-        except OSError as e:  # noqa: PERF203 - retry loop
+        except OSError as e:
             last_error = e
             time.sleep(3)
     else:
