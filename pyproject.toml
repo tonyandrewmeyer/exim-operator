@@ -18,7 +18,7 @@ dependencies = [
     # PYDEPS of charm libs in lib/charms (see charmcraft.yaml charm-libs):
     "cosl>=0.0.50",           # grafana_agent.cos_agent
     "pydantic>=2,<3",         # cos_agent, tls_certificates, smtp
-    "cryptography>=43.0.0",   # tls_certificates (also used for DKIM keys)
+    "cryptography>=50.0.0",   # tls_certificates (also used for DKIM keys)
     "email-validator>=2",     # smtp_integrator.smtp
     "opentelemetry-api",      # operator_libs_linux.apt
 ]
